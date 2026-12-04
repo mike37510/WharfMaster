@@ -22,7 +22,11 @@ export function install() {
   }
 
   bag.metricScopeKey = function metricScopeKey() {
-    return bag.Api.isAllEndpoints() ? 'all' : `ep:${bag.Api.getEndpointId()}`;
+    const uid = Number(bag.state.user?.Id ?? bag.state.user?.id ?? 0);
+    const userPart = uid > 0 ? `u:${uid}` : 'u:anon';
+    // Une série par user (+ nœud) pour que les sparklines reflètent SES ressources, pas le pool global.
+    if (bag.Api.isAllEndpoints()) return `all:${userPart}`;
+    return `ep:${bag.Api.getEndpointId()}:${userPart}`;
   }
 
   bag.getMetricSeries = function getMetricSeries() {
@@ -580,10 +584,10 @@ export function install() {
       let counts;
       if (bag.isAllNodes()) {
         const [cAgg, iAgg, vAgg, nAgg] = await Promise.all([
-          bag.dockerAll('/containers/json?all=true', { pick: (d) => (Array.isArray(d) ? d : []), refresh: false }),
-          bag.dockerAll('/images/json', { pick: (d) => (Array.isArray(d) ? d : []), refresh: false }),
-          bag.dockerAll('/volumes', { pick: (d) => d?.Volumes || [], refresh: false }),
-          bag.dockerAll('/networks', { pick: (d) => (Array.isArray(d) ? d : []), refresh: false }),
+          bag.dockerAll('/containers/json?all=true&scope=mine', { pick: (d) => (Array.isArray(d) ? d : []), refresh: false }),
+          bag.dockerAll('/images/json?scope=mine', { pick: (d) => (Array.isArray(d) ? d : []), refresh: false }),
+          bag.dockerAll('/volumes?scope=mine', { pick: (d) => d?.Volumes || [], refresh: false }),
+          bag.dockerAll('/networks?scope=mine', { pick: (d) => (Array.isArray(d) ? d : []), refresh: false }),
         ]);
         counts = {
           containers: (cAgg.items || []).length,
@@ -593,10 +597,10 @@ export function install() {
         };
       } else {
         const [c, i, v, n, info] = await Promise.all([
-          bag.Api.docker('/containers/json?all=true'),
-          bag.Api.docker('/images/json'),
-          bag.Api.docker('/volumes'),
-          bag.Api.docker('/networks'),
+          bag.Api.docker('/containers/json?all=true&scope=mine'),
+          bag.Api.docker('/images/json?scope=mine'),
+          bag.Api.docker('/volumes?scope=mine'),
+          bag.Api.docker('/networks?scope=mine'),
           bag.Api.docker('/info').catch(() => ({})),
         ]);
         const hostPct = await bag.sampleHostResourcePercents(c || [], Number(info?.MemTotal) || 0);

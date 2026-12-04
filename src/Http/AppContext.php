@@ -28,6 +28,7 @@ use App\Stack\ComposeDeployer;
 use App\Stack\ImageUpdateChecker;
 use App\Storage\Database;
 use App\Storage\Repositories;
+use App\Template\EphemeralPortPinner;
 
 /**
  * Shared services + helpers for HTTP controllers.
@@ -529,6 +530,247 @@ final class AppContext
         return null;
     }
 
+    /**
+     * Deploy a Compose stack (local or agent). Shared by StacksController and TemplatesController.
+     *
+     * @param list<array{name?:string,value?:string}|array{Name?:string,Value?:string}> $env
+     * @param array{id:int,username:string,role:int} $user
+     * @return array{stack: array<string, mixed>}|Response
+     */
+    public function createComposeStackDeployment(
+        array $user,
+        int $endpointId,
+        string $name,
+        string $content,
+        array $env,
+        bool $pullImages = false,
+        bool $fromAppTemplate = false,
+    ): array|Response {
+        if ($endpointId < 1) {
+            return Response::error('Choisissez un nœud pour déployer la stack', 400);
+        }
+        $ep = $this->repo->getEndpoint($endpointId);
+        if (!$ep) {
+            return Response::error('Environnement introuvable', 404);
+        }
+        if (!$this->endpointAcl->can($user, $endpointId, EndpointAcl::OPERATE)) {
+            return Response::error('Permissions insuffisantes sur ce nœud', 403);
+        }
+        $name = trim($name);
+        if ($name === '' || $content === '') {
+            return Response::error('Le nom et le contenu Compose sont requis', 400);
+        }
+        if (!preg_match('/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/', $name)) {
+            return Response::error('Nom de stack invalide', 400);
+        }
+        if ($deny = $this->assertComposeSafeForUser($content, $env, $user)) {
+            return $deny;
+        }
+
+        $isAgent = ($ep['kind'] ?? 'local') === 'agent';
+        $entryPoint = 'docker-compose.yml';
+        $projectPath = null;
+        $deployedOnAgent = false;
+        try {
+            foreach ($this->repo->listStacks($endpointId) as $existing) {
+                if (strcasecmp((string) $existing['name'], $name) === 0) {
+                    return Response::error('Une stack avec ce nom existe déjà', 409);
+                }
+            }
+            $mirrorKey = $isAgent ? ('ep' . $endpointId . '_' . $name) : $name;
+            $projectPath = $this->compose->writeComposeFile($mirrorKey, $content, $entryPoint);
+            $this->compose->writeEnvFile($projectPath, $env);
+            if ($isAgent) {
+                $this->agentComposeClient($ep)->up($name, $content, $env, $entryPoint, $pullImages);
+                $deployedOnAgent = true;
+            } else {
+                $this->compose->up($projectPath, $name, $env, $pullImages);
+            }
+            $row = $this->repo->createStack(
+                $name,
+                $endpointId,
+                $projectPath,
+                $entryPoint,
+                $env,
+                (string) $user['username'],
+                $fromAppTemplate,
+            );
+            $this->imageUpdates->invalidateStack((int) ($row['id'] ?? 0));
+            $this->imageUpdates->invalidateContainers($endpointId);
+        } catch (\Throwable $e) {
+            if ($deployedOnAgent && is_array($ep ?? null)) {
+                try {
+                    $this->agentComposeClient($ep)->down($name, $env, $entryPoint);
+                } catch (\Throwable) {
+                }
+            }
+            if (is_string($projectPath) && $projectPath !== '') {
+                if (!$isAgent) {
+                    try {
+                        $this->compose->down($projectPath, $name, $env);
+                    } catch (\Throwable) {
+                    }
+                }
+                $this->compose->removeProjectDir($projectPath);
+            }
+            return Response::error($e->getMessage(), 500);
+        }
+
+        if (is_array($row)) {
+            $this->syncBindVolumesForStack($row);
+        }
+        return ['stack' => $row];
+    }
+
+    /**
+     * Host port 0 → Docker assigns a free port; persist it in compose + env for next start.
+     * Shared by stack create/update and template deploy.
+     *
+     * @param array<string, mixed> $stack
+     * @param list<array{name?:string,value?:string}|array{Name?:string,Value?:string}> $env
+     * @param array{id:int,username:string,role:int} $user
+     * @return list<array{service:string,containerPort:int,hostPort:int}>
+     */
+    public function pinEphemeralPortsAfterDeploy(
+        array $stack,
+        int $endpointId,
+        string $projectName,
+        string $yaml,
+        array $env,
+        array $user,
+    ): array {
+        $yamlHasZero = (bool) preg_match('/(?:^|[\s"\'])0:\d{1,5}/m', $yaml);
+        $envHasZeroPort = false;
+        foreach ($env as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $n = (string) ($row['name'] ?? $row['Name'] ?? '');
+            $v = (string) ($row['value'] ?? $row['Value'] ?? '');
+            if ($v === '0' && preg_match('/PORT/i', $n)) {
+                $envHasZeroPort = true;
+                break;
+            }
+        }
+        if (!$yamlHasZero && !$envHasZeroPort) {
+            return [];
+        }
+
+        $ep = $this->repo->getEndpoint($endpointId);
+        if (!$ep) {
+            return [];
+        }
+        $docker = $this->dockerForEndpoint($ep);
+        $pin = ['pinned' => [], 'yaml' => $yaml, 'env' => $env];
+        for ($attempt = 0; $attempt < 10; $attempt++) {
+            if ($attempt > 0) {
+                usleep(300_000);
+            }
+            $pin = EphemeralPortPinner::pin($docker, $projectName, $yaml, $env);
+            if ($pin['pinned'] !== []) {
+                break;
+            }
+        }
+        if ($pin['pinned'] === []) {
+            return [];
+        }
+
+        $projectPath = (string) ($stack['project_path'] ?? '');
+        $entry = (string) ($stack['entry_point'] ?? 'docker-compose.yml');
+        if ($projectPath === '') {
+            return $pin['pinned'];
+        }
+        $mirrorKey = basename($projectPath);
+        $this->compose->writeComposeFile($mirrorKey, $pin['yaml'], $entry);
+        $this->compose->writeEnvFile($projectPath, $pin['env']);
+        $this->repo->updateStack((int) ($stack['id'] ?? 0), $pin['env'], (string) $user['username']);
+
+        return $pin['pinned'];
+    }
+
+    /** @param array<string, mixed> $row @param array{id:int,username:string,role:int} $user */
+    public function canAccessTemplate(array $row, array $user): bool
+    {
+        $teamIds = $this->repo->listTeamIdsForUser(Ownership::userId($user));
+        return $this->repo->userCanAccessTemplate(
+            $row,
+            Ownership::userId($user),
+            $teamIds,
+            Ownership::isAdmin($user),
+        );
+    }
+
+    /** @param array<string, mixed> $row @param array{id:int,username:string,role:int} $user */
+    public function canManageTemplate(array $row, array $user): bool
+    {
+        if (Ownership::isAdmin($user)) {
+            return true;
+        }
+        return (int) ($row['owner_id'] ?? 0) === Ownership::userId($user);
+    }
+
+    /** @param array<string, mixed> $row */
+    public function formatTemplate(array $row, ?array $user = null): array
+    {
+        $vars = json_decode((string) ($row['variables_json'] ?? '[]'), true);
+        if (!is_array($vars)) {
+            $vars = [];
+        }
+        $ownerId = (int) ($row['owner_id'] ?? 0);
+        $uid = $user ? Ownership::userId($user) : 0;
+        $canManage = $user ? $this->canManageTemplate($row, $user) : false;
+        $shareCount = 0;
+        try {
+            $shareCount = count($this->repo->listTemplateShares((int) ($row['id'] ?? 0)));
+        } catch (\Throwable) {
+        }
+        $visibility = !empty($row['is_public']) ? 'public' : ($shareCount > 0 ? 'shared' : 'private');
+        return [
+            'Id' => (int) ($row['id'] ?? 0),
+            'Slug' => (string) ($row['slug'] ?? ''),
+            'Title' => (string) ($row['title'] ?? ''),
+            'Description' => (string) ($row['description'] ?? ''),
+            'ComposeYaml' => (string) ($row['compose_yaml'] ?? ''),
+            'Variables' => array_values(array_map(static function ($v): array {
+                if (!is_array($v)) {
+                    return [];
+                }
+                $key = (string) ($v['key'] ?? $v['Key'] ?? '');
+                $label = (string) ($v['label'] ?? $v['Label'] ?? '');
+                $type = (string) ($v['type'] ?? $v['Type'] ?? 'string');
+                $default = (string) ($v['default'] ?? $v['Default'] ?? '');
+                $help = (string) ($v['help'] ?? $v['Help'] ?? '');
+                if (preg_match('/PORT/i', $key) || preg_match('/\bport\b/i', $label)) {
+                    // Toujours proposer 0 (port éphémère Docker, figé après deploy).
+                    $default = '0';
+                    if ($type === 'string' || $type === '') {
+                        $type = 'number';
+                    }
+                    if ($help === '') {
+                        $help = '0 = auto Docker, figé après déploiement';
+                    }
+                }
+                return [
+                    'Key' => $key,
+                    'Label' => $label,
+                    'Type' => $type,
+                    'Required' => !empty($v['required']) || !empty($v['Required']),
+                    'Default' => $default,
+                    'Help' => $help,
+                ];
+            }, $vars)),
+            'OwnerId' => $ownerId,
+            'OwnerUsername' => (string) ($row['owner_username'] ?? ''),
+            'IsPublic' => !empty($row['is_public']),
+            'Visibility' => $visibility,
+            'ShareCount' => $shareCount,
+            'CanManage' => $canManage,
+            'IsOwner' => $uid > 0 && $ownerId === $uid,
+            'CreatedAt' => (int) ($row['created_at'] ?? 0),
+            'UpdatedAt' => (int) ($row['updated_at'] ?? 0),
+        ];
+    }
+
     /** @param array<string, mixed> $stack @param array{id:int,username:string,role:int} $user */
     public function canAccessStack(array $stack, array $user): bool
     {
@@ -616,7 +858,7 @@ final class AppContext
             CURLOPT_TIMEOUT => $timeout,
             CURLOPT_HTTPHEADER => [
                 'Accept: application/json',
-                'User-Agent: WharfMaster/2.4.0',
+                'User-Agent: WharfMaster/2.5.1',
             ],
         ]);
         $body = curl_exec($ch);
@@ -1210,7 +1452,7 @@ YAML;
         $advertise = $this->buildAdvertiseUrl($nodeHost, $nodePort);
         $name = $nodeName !== '' ? $nodeName : 'mon-serveur';
         // Single-line, ready to paste — uses configured Public URL / host
-        $image = (string) ($this->config['agent_image'] ?? 'ghcr.io/mike37510/wharfmaster-agent:2.4.0');
+        $image = (string) ($this->config['agent_image'] ?? 'ghcr.io/mike37510/wharfmaster-agent:2.5.1');
         return 'curl -fsSL ' . escapeshellarg($base . '/agent/install.sh')
             . ' | sh -s --'
             . ' --url ' . escapeshellarg($base)

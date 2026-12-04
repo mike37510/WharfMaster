@@ -96,6 +96,11 @@
       settings: () => request("/api/settings"),
       updateSettings: (payload) => request("/api/settings", { method: "PUT", body: JSON.stringify(payload) }),
       diagnostics: () => request("/api/system/diagnostics"),
+      inspectBackup: (file) => {
+        const fd = new FormData();
+        fd.append("backup", file);
+        return request("/api/backup/inspect", { method: "POST", body: fd });
+      },
       /** Full ZIP backup (admin). Triggers browser download. */
       downloadBackup: async (format = "zip") => {
         const q = format && format !== "zip" ? `?format=${encodeURIComponent(format)}` : "";
@@ -356,6 +361,24 @@
         method: "POST",
         body: JSON.stringify({ Name, StackFileContent, Env, PullImages: !!PullImages })
       }),
+      templates: (filter = "") => request(`/api/templates${filter ? `?filter=${encodeURIComponent(filter)}` : ""}`),
+      template: (id) => request(`/api/templates/${id}`),
+      templateVersions: (id) => request(`/api/templates/${id}/versions`),
+      createTemplate: (payload) => request("/api/templates", { method: "POST", body: JSON.stringify(payload) }),
+      updateTemplate: (id, payload) => request(`/api/templates/${id}`, { method: "PUT", body: JSON.stringify(payload) }),
+      duplicateTemplate: (id) => request(`/api/templates/${id}/duplicate`, { method: "POST", body: "{}" }),
+      restoreTemplateVersion: (id, versionId) => request(`/api/templates/${id}/versions/${versionId}/restore`, { method: "POST", body: "{}" }),
+      deleteTemplate: (id) => request(`/api/templates/${id}`, { method: "DELETE" }),
+      deployTemplate: (id, payload) => {
+        const ep = payload?.EndpointId || getEndpointId();
+        return request(`/api/templates/${id}/deploy?endpointId=${ep}`, {
+          method: "POST",
+          body: JSON.stringify(payload || {})
+        });
+      },
+      templateShares: (id) => request(`/api/templates/${id}/shares`),
+      createTemplateShare: (id, payload) => request(`/api/templates/${id}/shares`, { method: "POST", body: JSON.stringify(payload) }),
+      deleteTemplateShare: (id, shareId) => request(`/api/templates/${id}/shares/${shareId}`, { method: "DELETE" }),
       updateStack: (id, StackFileContent, Env = [], PullImages = false) => request(`/api/stacks/${id}?endpointId=${getEndpointId()}`, {
         method: "PUT",
         body: JSON.stringify({ StackFileContent, Env, prune: true, PullImages: !!PullImages })
@@ -538,6 +561,7 @@
         volumes: "",
         networks: "",
         stacks: "",
+        templates: "",
         registries: "",
         users: "",
         teams: "",
@@ -548,14 +572,16 @@
         images: 1,
         volumes: 1,
         networks: 1,
-        stacks: 1
+        stacks: 1,
+        templates: 1
       },
       sorts: {
         containers: { key: "name", dir: "asc" },
         images: { key: "name", dir: "asc" },
         volumes: { key: "name", dir: "asc" },
         networks: { key: "name", dir: "asc" },
-        stacks: { key: "name", dir: "asc" }
+        stacks: { key: "name", dir: "asc" },
+        templates: { key: "title", dir: "asc" }
       },
       pageSize: bag.readPageSize(),
       theme: bag.readTheme(),
@@ -1118,6 +1144,15 @@
         else if (bag.state.route === "stacks" || bag.state.route === "stacks/new") await bag.viewStacks();
         else if (bag.state.route.startsWith("stacks/")) {
           await bag.viewStackDetail(bag.state.route.split("/")[1]);
+        } else if (bag.state.route === "templates" || bag.state.route === "templates/new") await bag.viewTemplates();
+        else if (bag.state.route.startsWith("templates/")) {
+          const tid = bag.state.route.split("/")[1];
+          const sub = bag.state.route.split("/")[2];
+          if (sub === "edit") await bag.showTemplateEditor(tid);
+          else {
+            await bag.viewTemplateDetail(tid);
+            if (sub === "deploy") await bag.openDeployTemplate(tid);
+          }
         } else if (bag.state.route === "activity") await bag.viewActivity();
         else if (bag.state.route === "nodes") {
           if (Number(bag.state.user?.Role) !== 1) {
@@ -1203,7 +1238,10 @@
       return `${h} h glissantes`;
     };
     bag.metricScopeKey = function metricScopeKey2() {
-      return bag.Api.isAllEndpoints() ? "all" : `ep:${bag.Api.getEndpointId()}`;
+      const uid = Number(bag.state.user?.Id ?? bag.state.user?.id ?? 0);
+      const userPart = uid > 0 ? `u:${uid}` : "u:anon";
+      if (bag.Api.isAllEndpoints()) return `all:${userPart}`;
+      return `ep:${bag.Api.getEndpointId()}:${userPart}`;
     };
     bag.getMetricSeries = function getMetricSeries() {
       return bag.metricCache.scope === bag.metricScopeKey() ? bag.metricCache.series : [];
@@ -1709,10 +1747,10 @@
         let counts;
         if (bag.isAllNodes()) {
           const [cAgg, iAgg, vAgg, nAgg] = await Promise.all([
-            bag.dockerAll("/containers/json?all=true", { pick: (d) => Array.isArray(d) ? d : [], refresh: false }),
-            bag.dockerAll("/images/json", { pick: (d) => Array.isArray(d) ? d : [], refresh: false }),
-            bag.dockerAll("/volumes", { pick: (d) => d?.Volumes || [], refresh: false }),
-            bag.dockerAll("/networks", { pick: (d) => Array.isArray(d) ? d : [], refresh: false })
+            bag.dockerAll("/containers/json?all=true&scope=mine", { pick: (d) => Array.isArray(d) ? d : [], refresh: false }),
+            bag.dockerAll("/images/json?scope=mine", { pick: (d) => Array.isArray(d) ? d : [], refresh: false }),
+            bag.dockerAll("/volumes?scope=mine", { pick: (d) => d?.Volumes || [], refresh: false }),
+            bag.dockerAll("/networks?scope=mine", { pick: (d) => Array.isArray(d) ? d : [], refresh: false })
           ]);
           counts = {
             containers: (cAgg.items || []).length,
@@ -1722,10 +1760,10 @@
           };
         } else {
           const [c, i, v, n, info] = await Promise.all([
-            bag.Api.docker("/containers/json?all=true"),
-            bag.Api.docker("/images/json"),
-            bag.Api.docker("/volumes"),
-            bag.Api.docker("/networks"),
+            bag.Api.docker("/containers/json?all=true&scope=mine"),
+            bag.Api.docker("/images/json?scope=mine"),
+            bag.Api.docker("/volumes?scope=mine"),
+            bag.Api.docker("/networks?scope=mine"),
             bag.Api.docker("/info").catch(() => ({}))
           ]);
           const hostPct = await bag.sampleHostResourcePercents(c || [], Number(info?.MemTotal) || 0);
@@ -2221,6 +2259,7 @@
         ["volumes", "Volumes"],
         ["images", "Images"],
         ["networks", "R\xE9seaux"],
+        ["templates", "Templates"],
         ["activity", "Journaux"],
         ["settings", "Param\xE8tres"]
       ];
@@ -2668,6 +2707,8 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
       statsId,
       shareType,
       shareKey,
+      deployTpl,
+      duplicateTpl,
       extraClass = ""
     }) {
       const withLabel = !!(label && String(label).trim());
@@ -2698,6 +2739,8 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
         statsId != null ? `data-stats-id="${bag.esc(statsId)}"` : "",
         shareType != null ? `data-share-type="${bag.esc(shareType)}"` : "",
         shareKey != null ? `data-share-key="${bag.esc(shareKey)}"` : "",
+        deployTpl != null ? `data-deploy-tpl="${bag.esc(deployTpl)}"` : "",
+        duplicateTpl != null ? `data-duplicate-tpl="${bag.esc(duplicateTpl)}"` : "",
         tag === "button" ? 'type="button"' : "",
         isDisabled ? 'disabled aria-disabled="true"' : ""
       ].filter(Boolean).join(" ");
@@ -2761,6 +2804,7 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
       const icons = {
         dashboard: '<svg viewBox="0 0 16 16"><path d="M1 1h6v6H1V1zm8 0h6v6H9V1zM1 9h6v6H1V9zm8 0h6v6H9V9z"/></svg>',
         stacks: '<svg viewBox="0 0 16 16"><path d="M0 4l8-3 8 3-8 3L0 4zm0 4l8 3 8-3v2l-8 3-8-3V8zm0 4l8 3 8-3v2l-8 3-8-3v-2z"/></svg>',
+        templates: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 2.5h7.5L13 5v8.5H3V2.5z"/><path d="M10.5 2.5V5H13"/><path d="M5.5 8h5M5.5 10.5h5M5.5 13h3"/><path d="M11.5 11.5l1.2 1.2 2-2.2"/></svg>',
         /* Mockup-style resource icons (cube / picture / cylinder / nodes) */
         containers: '<svg viewBox="0 0 24 24" fill="none"><path d="M12 3.2L20 7.4v9.2L12 20.8 4 16.6V7.4L12 3.2z" fill="currentColor" opacity=".22"/><path d="M12 3.2L20 7.4v9.2L12 20.8 4 16.6V7.4L12 3.2z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M12 12.2L20 7.4M12 12.2L4 7.4M12 12.2V20.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
         images: '<svg viewBox="0 0 24 24" fill="none"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5" fill="currentColor" opacity=".2" stroke="currentColor" stroke-width="1.6"/><circle cx="9" cy="10" r="2" fill="currentColor"/><path d="M4.5 16.5l4.2-4.2a1.4 1.4 0 012 0L14 16l2.2-2.2a1.4 1.4 0 012 0l1.3 1.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
@@ -3087,8 +3131,13 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
       });
       const backdrop = host.querySelector(".modal-backdrop");
       if (backdrop) {
+        let pressOnBackdrop = false;
+        backdrop.addEventListener("pointerdown", (e) => {
+          pressOnBackdrop = e.target === backdrop;
+        });
         backdrop.addEventListener("click", (e) => {
-          if (e.target === backdrop) bag.closeAppModal();
+          if (pressOnBackdrop && e.target === backdrop) bag.closeAppModal();
+          pressOnBackdrop = false;
         });
       }
       host.querySelectorAll(".modal-workspace").forEach((modal) => bag.enableWorkspaceModalResize(modal));
@@ -3511,6 +3560,10 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
       });
     };
     bag.openShareModal = async function openShareModal(type, key) {
+      if (type === "template") {
+        await bag.openTemplateShareModal(key);
+        return;
+      }
       const endpointId = bag.Api.getEndpointId();
       if (!endpointId || bag.Api.isAllEndpoints()) {
         alert("Choisissez un n\u0153ud pour partager");
@@ -3553,14 +3606,387 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
           </div>
           <div class="actions-bar">
             <button type="button" class="btn btn-primary" id="share-add">Partager</button>
-            <button type="button" class="btn" data-close-modal>Annuler</button>
+            <button type="button" class="btn" data-close-modal>Fermer</button>
           </div>
-          <div class="section-title" style="margin-top:18px">D\xE9j\xE0 partag\xE9 avec</div>
-          <div id="share-list" class="muted">Chargement\u2026</div>
+          <div id="share-list-wrap" hidden>
+            <div class="section-title" style="margin-top:18px">D\xE9j\xE0 partag\xE9 avec</div>
+            <div id="share-list" class="muted"></div>
+          </div>
+        </div>
+      </div>`;
+      bag.bindAppModalChrome();
+      await bag.bindResourceShareHandlers(type, key, endpointId);
+    };
+    bag.refreshTemplatesVisibilityView = async function refreshTemplatesVisibilityView(templateId) {
+      const route = String(bag.state.route || "");
+      try {
+        if (route === "templates" || route === "templates/new") {
+          await bag.viewTemplates?.();
+          return;
+        }
+        if (route.startsWith("templates/")) {
+          const id = templateId || route.split("/")[1];
+          if (id && typeof bag.viewTemplateDetail === "function") {
+            await bag.viewTemplateDetail(id);
+          }
+        }
+      } catch (_) {
+      }
+    };
+    bag.openTemplateShareModal = async function openTemplateShareModal(key) {
+      let templateMeta;
+      let shares = [];
+      try {
+        templateMeta = await bag.Api.template(key);
+        const raw = await bag.Api.templateShares(key);
+        shares = Array.isArray(raw) ? raw : [];
+      } catch (err) {
+        alert(err.message || String(err));
+        return;
+      }
+      const modeFromState = () => {
+        if (templateMeta?.IsPublic) return "all";
+        if (shares.length) return "people";
+        return "none";
+      };
+      let mode = modeFromState();
+      bag.closeAppModal();
+      const host = bag.modalHost();
+      const tplTitle = templateMeta?.Title || key;
+      const canTeam = Number(bag.state.user?.Role) === 1;
+      host.innerHTML = `
+      <div class="modal-backdrop">
+        <div class="modal modal-form" role="dialog" aria-modal="true">
+          <div class="modal-head">
+            <div>
+              <h3>Visibilit\xE9 du template</h3>
+              <div class="modal-sub">${bag.esc(tplTitle)} <span class="mono" style="opacity:.75">\xB7 ${bag.esc(key)}</span></div>
+            </div>
+            <button type="button" class="icon-btn" data-close-modal title="Fermer" aria-label="Fermer">\u2715</button>
+          </div>
+          <div id="share-err"></div>
+          <div class="form-group" role="radiogroup" aria-label="Mode de partage" style="display:flex;flex-direction:column;gap:8px;margin-bottom:16px">
+            <label class="field-inline" style="gap:10px;cursor:pointer;align-items:flex-start;padding:10px 12px;border:1px solid var(--border);border-radius:12px">
+              <input type="radio" name="tpl-share-mode" value="none" ${mode === "none" ? "checked" : ""} style="margin-top:3px">
+              <span>
+                <strong>Aucun partage</strong>
+                <span class="muted" style="display:block;font-size:12.5px;margin-top:2px;font-weight:400">Priv\xE9 \u2014 visible seulement par vous${Number(bag.state.user?.Role) === 1 ? " (et les admins)" : ""}.</span>
+              </span>
+            </label>
+            <label class="field-inline" style="gap:10px;cursor:pointer;align-items:flex-start;padding:10px 12px;border:1px solid var(--border);border-radius:12px">
+              <input type="radio" name="tpl-share-mode" value="all" ${mode === "all" ? "checked" : ""} style="margin-top:3px">
+              <span>
+                <strong>Toute l\u2019infra</strong>
+                <span class="muted" style="display:block;font-size:12.5px;margin-top:2px;font-weight:400">Tous les utilisateurs peuvent voir et d\xE9ployer ce template.</span>
+              </span>
+            </label>
+            <label class="field-inline" style="gap:10px;cursor:pointer;align-items:flex-start;padding:10px 12px;border:1px solid var(--border);border-radius:12px">
+              <input type="radio" name="tpl-share-mode" value="people" ${mode === "people" ? "checked" : ""} style="margin-top:3px">
+              <span>
+                <strong>Utilisateurs / \xE9quipes</strong>
+                <span class="muted" style="display:block;font-size:12.5px;margin-top:2px;font-weight:400">Partage cibl\xE9 uniquement avec les personnes choisies.</span>
+              </span>
+            </label>
+          </div>
+          <div id="share-mode-status" class="muted" style="font-size:12.5px;margin:-6px 0 12px"></div>
+          <div id="share-targeted" ${mode === "people" ? "" : "hidden"}>
+            ${canTeam ? `<div class="form-group">
+              <label class="field-label">Type de destinataire</label>
+              <select id="share-grantee-type" class="select-block">
+                <option value="user" selected>Utilisateur</option>
+                <option value="team">\xC9quipe</option>
+              </select>
+            </div>` : ""}
+            <div class="form-group">
+              <label class="field-label">Destinataire</label>
+              <div class="img-search" id="share-user-wrap">
+                <input id="share-user-q" type="search" placeholder="Rechercher un utilisateur\u2026" autocomplete="off" spellcheck="false">
+                <div class="img-search-panel" id="share-user-panel" hidden>
+                  <div class="img-search-hint muted" id="share-user-hint">Saisissez un nom\u2026</div>
+                  <div id="share-user-results"></div>
+                </div>
+              </div>
+              <div class="img-selected" id="share-user-sel" hidden>
+                <span class="img-selected-badge is-local">User</span>
+                <code class="mono" id="share-user-ref"></code>
+                <button type="button" class="icon-btn img-selected-clear" id="share-user-clear" title="Changer" aria-label="Changer">\u2715</button>
+              </div>
+            </div>
+            <div class="actions-bar">
+              <button type="button" class="btn btn-primary" id="share-add">Ajouter</button>
+            </div>
+            <div id="share-list-wrap" ${shares.length ? "" : "hidden"}>
+              <div class="section-title" style="margin-top:18px">Partag\xE9 avec</div>
+              <div id="share-list"></div>
+            </div>
+          </div>
+          <div class="actions-bar" style="margin-top:14px">
+            <button type="button" class="btn" data-close-modal>Fermer</button>
+          </div>
         </div>
       </div>`;
       bag.bindAppModalChrome();
       const errBox = document.getElementById("share-err");
+      const statusEl = document.getElementById("share-mode-status");
+      const targeted = document.getElementById("share-targeted");
+      const listWrap = document.getElementById("share-list-wrap");
+      const listEl = document.getElementById("share-list");
+      const addBtn = document.getElementById("share-add");
+      const qInput = document.getElementById("share-user-q");
+      const panel = document.getElementById("share-user-panel");
+      const resultsEl = document.getElementById("share-user-results");
+      const hintEl = document.getElementById("share-user-hint");
+      const wrap = document.getElementById("share-user-wrap");
+      const selBox = document.getElementById("share-user-sel");
+      const selRef = document.getElementById("share-user-ref");
+      const clearBtn = document.getElementById("share-user-clear");
+      const granteeTypeEl = document.getElementById("share-grantee-type");
+      const radios = [...host.querySelectorAll('input[name="tpl-share-mode"]')];
+      let directory = [];
+      let teams = [];
+      let selected = null;
+      let applying = false;
+      const showErr = (msg) => {
+        errBox.innerHTML = msg ? `<div class="error-box">${bag.esc(msg)}</div>` : "";
+      };
+      const setStatus = (msg, ok = true) => {
+        if (!statusEl) return;
+        statusEl.textContent = msg || "";
+        statusEl.style.color = ok ? "" : "var(--danger, #c44)";
+      };
+      const renderList = () => {
+        if (!listEl || !listWrap) return;
+        if (!shares.length) {
+          listWrap.hidden = true;
+          listEl.innerHTML = "";
+          return;
+        }
+        listWrap.hidden = false;
+        listEl.innerHTML = `<table class="data"><tbody>${shares.map((s) => `
+        <tr>
+          <td>${bag.esc(`${s.GranteeType === "team" ? "\xC9quipe" : "User"} \xB7 ${s.GranteeName || s.GranteeId}`)}</td>
+          <td class="actions">
+            <button type="button" class="btn btn-icon btn-sm btn-danger" data-unshare="${bag.esc(s.Id)}" title="Retirer">
+              <span class="btn-ico">${bag.ico("remove")}</span>
+            </button>
+          </td>
+        </tr>`).join("")}</tbody></table>`;
+        listEl.querySelectorAll("[data-unshare]").forEach((btn) => {
+          btn.onclick = async () => {
+            try {
+              await bag.withBusy(btn, () => bag.Api.deleteTemplateShare(key, btn.dataset.unshare));
+              shares = shares.filter((s) => String(s.Id) !== String(btn.dataset.unshare));
+              renderList();
+              if (!shares.length && mode === "people") {
+                const noneRadio = radios.find((r) => r.value === "none");
+                if (noneRadio) {
+                  noneRadio.checked = true;
+                  await applyMode("none", { skipClearShares: true });
+                } else {
+                  await bag.refreshTemplatesVisibilityView(key);
+                }
+              } else {
+                await bag.refreshTemplatesVisibilityView(key);
+              }
+            } catch (err) {
+              showErr(err.message || String(err));
+            }
+          };
+        });
+      };
+      const clearAllShares = async () => {
+        const current = [...shares];
+        for (const s of current) {
+          await bag.Api.deleteTemplateShare(key, s.Id);
+        }
+        shares = [];
+        renderList();
+      };
+      const syncUi = () => {
+        if (targeted) targeted.hidden = mode !== "people";
+        radios.forEach((r) => {
+          const lab = r.closest("label");
+          if (lab) {
+            lab.style.borderColor = r.checked ? "var(--accent, var(--border))" : "var(--border)";
+            lab.style.background = r.checked ? "var(--bg-muted, transparent)" : "transparent";
+          }
+        });
+      };
+      const applyMode = async (next, opts = {}) => {
+        if (applying) return;
+        applying = true;
+        showErr("");
+        setStatus("Enregistrement\u2026");
+        radios.forEach((r) => {
+          r.disabled = true;
+        });
+        try {
+          if (next === "all") {
+            templateMeta = await bag.Api.updateTemplate(key, { IsPublic: true }) || templateMeta;
+            if (!opts.skipClearShares && shares.length) await clearAllShares();
+            mode = "all";
+            setStatus("Visible par toute l\u2019infra.");
+          } else if (next === "none") {
+            templateMeta = await bag.Api.updateTemplate(key, { IsPublic: false }) || templateMeta;
+            if (!opts.skipClearShares && shares.length) await clearAllShares();
+            mode = "none";
+            setStatus("Priv\xE9 \u2014 aucun partage.");
+          } else {
+            templateMeta = await bag.Api.updateTemplate(key, { IsPublic: false }) || templateMeta;
+            mode = "people";
+            setStatus(shares.length ? `${shares.length} destinataire${shares.length > 1 ? "s" : ""}.` : "Ajoutez au moins un utilisateur ou une \xE9quipe.");
+            queueMicrotask(() => qInput?.focus());
+          }
+          syncUi();
+          renderList();
+          await bag.refreshTemplatesVisibilityView(key);
+        } catch (err) {
+          radios.forEach((r) => {
+            r.checked = r.value === mode;
+          });
+          syncUi();
+          setStatus(err.message || String(err), false);
+        } finally {
+          radios.forEach((r) => {
+            r.disabled = false;
+          });
+          applying = false;
+        }
+      };
+      radios.forEach((r) => {
+        r.addEventListener("change", () => {
+          if (r.checked) applyMode(r.value);
+        });
+      });
+      syncUi();
+      renderList();
+      setStatus(
+        mode === "all" ? "Visible par toute l\u2019infra." : mode === "none" ? "Priv\xE9 \u2014 aucun partage." : shares.length ? `${shares.length} destinataire${shares.length > 1 ? "s" : ""}.` : "Ajoutez au moins un utilisateur ou une \xE9quipe."
+      );
+      const hidePanel = () => {
+        if (panel) panel.hidden = true;
+      };
+      const clearSelection = () => {
+        selected = null;
+        if (selBox) selBox.hidden = true;
+        wrap?.classList.remove("is-picked");
+        if (qInput) qInput.value = "";
+      };
+      const pickUser = (u) => {
+        selected = u;
+        if (selRef) selRef.textContent = u.Username;
+        if (selBox) selBox.hidden = false;
+        wrap?.classList.add("is-picked");
+        if (qInput) qInput.value = "";
+        hidePanel();
+        showErr("");
+      };
+      const pickerSource = () => {
+        if (granteeTypeEl?.value === "team") {
+          return teams.map((tm) => ({ Id: tm.Id, Username: tm.Name || tm.Username || `#${tm.Id}` }));
+        }
+        return directory;
+      };
+      const renderResults = (q) => {
+        if (!resultsEl || !hintEl || !panel) return;
+        const needle = String(q || "").trim().toLowerCase();
+        const isTeam = granteeTypeEl?.value === "team";
+        const source = pickerSource();
+        if (!needle) {
+          resultsEl.innerHTML = "";
+          hintEl.hidden = false;
+          hintEl.textContent = source.length ? isTeam ? "Saisissez un nom d\u2019\xE9quipe\u2026" : "Saisissez un nom\u2026" : isTeam ? "Aucune \xE9quipe" : "Aucun autre utilisateur";
+          panel.hidden = false;
+          return;
+        }
+        const matches = source.filter((u) => String(u.Username || "").toLowerCase().includes(needle)).slice(0, 12);
+        hintEl.hidden = true;
+        if (!matches.length) {
+          resultsEl.innerHTML = `<div class="img-search-hint muted">Aucun r\xE9sultat pour \xAB ${bag.esc(q)} \xBB</div>`;
+        } else {
+          resultsEl.innerHTML = matches.map((u) => `
+          <button type="button" class="img-search-item" data-uid="${bag.esc(u.Id)}">
+            <div class="img-search-main">
+              <span class="img-search-name">${bag.esc(u.Username)}</span>
+            </div>
+          </button>`).join("");
+          resultsEl.querySelectorAll("[data-uid]").forEach((btn) => {
+            btn.onclick = () => {
+              const id = parseInt(btn.dataset.uid, 10);
+              const u = source.find((x) => Number(x.Id) === id);
+              if (u) pickUser(u);
+            };
+          });
+        }
+        panel.hidden = false;
+      };
+      try {
+        const users = await bag.Api.usersDirectory();
+        directory = Array.isArray(users) ? users : [];
+      } catch (err) {
+        directory = [];
+        showErr(err.message || String(err));
+      }
+      if (canTeam) {
+        try {
+          const res = await bag.Api.teams(true);
+          teams = Array.isArray(res) ? res : res?.Items || [];
+        } catch (_) {
+          teams = [];
+        }
+      }
+      qInput?.addEventListener("input", () => renderResults(qInput.value));
+      qInput?.addEventListener("focus", () => renderResults(qInput.value));
+      qInput?.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") hidePanel();
+      });
+      clearBtn && (clearBtn.onclick = () => {
+        clearSelection();
+        qInput?.focus();
+      });
+      document.addEventListener("click", function onDocClick(e) {
+        if (!host.contains(e.target)) return;
+        if (wrap?.contains(e.target) || selBox?.contains(e.target)) return;
+        hidePanel();
+      });
+      granteeTypeEl?.addEventListener("change", () => {
+        clearSelection();
+        const isTeam = granteeTypeEl.value === "team";
+        if (qInput) qInput.placeholder = isTeam ? "Rechercher une \xE9quipe\u2026" : "Rechercher un utilisateur\u2026";
+        const badge = document.querySelector("#share-user-sel .img-selected-badge");
+        if (badge) badge.textContent = isTeam ? "Team" : "User";
+      });
+      addBtn?.addEventListener("click", async () => {
+        if (mode !== "people") return;
+        if (!selected?.Id) {
+          showErr(granteeTypeEl?.value === "team" ? "Recherchez et s\xE9lectionnez une \xE9quipe" : "Recherchez et s\xE9lectionnez un utilisateur");
+          qInput?.focus();
+          return;
+        }
+        try {
+          const created = await bag.withBusy(addBtn, () => bag.Api.createTemplateShare(key, {
+            GranteeType: granteeTypeEl?.value === "team" ? "team" : "user",
+            GranteeId: selected.Id
+          }));
+          if (created && created.Id) shares = [...shares.filter((s) => s.Id !== created.Id), created];
+          else {
+            const raw = await bag.Api.templateShares(key);
+            shares = Array.isArray(raw) ? raw : [];
+          }
+          clearSelection();
+          renderList();
+          setStatus(`${shares.length} destinataire${shares.length > 1 ? "s" : ""}.`);
+          await bag.refreshTemplatesVisibilityView(key);
+        } catch (err) {
+          showErr(err.message || String(err));
+        }
+      });
+      if (mode === "people") qInput?.focus();
+    };
+    bag.bindResourceShareHandlers = async function bindResourceShareHandlers(type, key, endpointId) {
+      const host = bag.modalHost();
+      const errBox = document.getElementById("share-err");
+      const listWrap = document.getElementById("share-list-wrap");
       const listEl = document.getElementById("share-list");
       const addBtn = document.getElementById("share-add");
       const qInput = document.getElementById("share-user-q");
@@ -3625,22 +4051,13 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
         }
         panel.hidden = false;
       };
-      qInput.addEventListener("input", () => renderResults(qInput.value));
-      qInput.addEventListener("focus", () => renderResults(qInput.value));
-      qInput.addEventListener("keydown", (e) => {
-        if (e.key === "Escape") hidePanel();
-      });
-      clearBtn.onclick = () => clearSelection();
-      document.addEventListener("click", function onDocClick(e) {
-        if (!host.contains(e.target)) return;
-        if (wrap.contains(e.target) || selBox.contains(e.target)) return;
-        hidePanel();
-      });
       const renderList = (shares) => {
         if (!shares.length) {
-          listEl.innerHTML = '<span class="muted">Aucun partage pour l\u2019instant.</span>';
+          listWrap.hidden = true;
+          listEl.innerHTML = "";
           return;
         }
+        listWrap.hidden = false;
         listEl.innerHTML = `<table class="data"><tbody>${shares.map((s) => `
         <tr>
           <td>${bag.esc(s.GranteeUsername || s.GranteeUserId)}</td>
@@ -3668,6 +4085,7 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
           renderList(Array.isArray(shares) ? shares : []);
         } catch (err) {
           listEl.innerHTML = "";
+          listWrap.hidden = true;
           showErr(err.message || String(err));
         }
       };
@@ -3678,6 +4096,17 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
         directory = [];
         showErr(err.message || String(err));
       }
+      qInput.addEventListener("input", () => renderResults(qInput.value));
+      qInput.addEventListener("focus", () => renderResults(qInput.value));
+      qInput.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") hidePanel();
+      });
+      clearBtn.onclick = () => clearSelection();
+      document.addEventListener("click", function onDocClick(e) {
+        if (!host.contains(e.target)) return;
+        if (wrap.contains(e.target) || selBox.contains(e.target)) return;
+        hidePanel();
+      });
       addBtn.onclick = async () => {
         if (!selected?.Id) {
           showErr("Recherchez et s\xE9lectionnez un utilisateur");
@@ -3711,14 +4140,14 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
       }
       const filter = bag.state.dashFilter || "all";
       bag.root.innerHTML = bag.shell("Tableau de bord", bag.pageLoadingHtml("Chargement du tableau de bord\u2026"), {
-        subtitle: "Vue d\u2019ensemble de votre environnement Docker",
+        subtitle: "Vue d\u2019ensemble de vos ressources Docker",
         hidePageHeader: true
       });
       const [containers, images, volumes, networks, stacks, info, df, host] = await Promise.all([
-        bag.Api.docker("/containers/json?all=true"),
-        bag.Api.docker("/images/json"),
-        bag.Api.docker("/volumes"),
-        bag.Api.docker("/networks"),
+        bag.Api.docker("/containers/json?all=true&scope=mine"),
+        bag.Api.docker("/images/json?scope=mine"),
+        bag.Api.docker("/volumes?scope=mine"),
+        bag.Api.docker("/networks?scope=mine"),
         bag.Api.stacks(),
         bag.Api.docker("/info").catch(() => ({})),
         bag.Api.docker("/system/df").catch(() => ({})),
@@ -3874,7 +4303,7 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
           </div>
         </div>
       </div>
-    `, { subtitle: "Vue d\u2019ensemble de votre environnement Docker", hidePageHeader: true });
+    `, { subtitle: "Vos ressources Docker", hidePageHeader: true });
       bag.bindSearch("dashboard");
       bag.startDashMetricSampler();
       bag.bindDashMetricSparklines(metricSeries);
@@ -3894,10 +4323,10 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
         hidePageHeader: true
       });
       const [cAgg, iAgg, vAgg, nAgg] = await Promise.all([
-        bag.dockerAll("/containers/json?all=true"),
-        bag.dockerAll("/images/json"),
-        bag.dockerAll("/volumes", { pick: (d) => d?.Volumes || [] }),
-        bag.dockerAll("/networks")
+        bag.dockerAll("/containers/json?all=true&scope=mine"),
+        bag.dockerAll("/images/json?scope=mine"),
+        bag.dockerAll("/volumes?scope=mine", { pick: (d) => d?.Volumes || [] }),
+        bag.dockerAll("/networks?scope=mine")
       ]);
       const list = cAgg.items;
       const imgs = iAgg.items;
@@ -3970,7 +4399,7 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
       });
       bag.root.innerHTML = bag.shell("Tableau de bord", `
       ${bag.dashHeroHtml({
-        subtitle: "Vue agr\xE9g\xE9e de tous vos n\u0153uds Docker \u2014 une interface moderne."
+        subtitle: "Agr\xE9gat de vos ressources sur tous les n\u0153uds."
       })}
       ${partial ? `<div class="info-box" style="margin-bottom:12px">Agr\xE9gat partiel.${failMsg}</div>` : ""}
       <div class="stat-grid dash-hero-stats">
@@ -4221,7 +4650,7 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
       document.getElementById("c-vol-add")?.addEventListener("click", () => addVolumeRow());
       (async () => {
         try {
-          const data = await bag.Api.docker("/volumes");
+          const data = await bag.Api.docker("/volumes?scope=mine");
           volumeNames = (data?.Volumes || []).map((v) => v.Name).filter(Boolean).sort((a, b) => a.localeCompare(b));
           volListEl?.querySelectorAll(".vol-name").forEach((sel) => {
             const cur = sel.value;
@@ -4302,7 +4731,7 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
       let hours = bag.metricChartHours();
       let until = Math.floor(Date.now() / 1e3);
       let fromSec = until - hours * 3600;
-      let history = [];
+      let history2 = [];
       let chartLoading = false;
       const isLiveWindow = () => until >= Math.floor(Date.now() / 1e3) - 90;
       host.innerHTML = `
@@ -4344,7 +4773,7 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
       };
       const paintChart = (livePoint = null) => {
         if (!chartEl) return;
-        const series = isLiveWindow() && livePoint ? history.concat([livePoint]) : history;
+        const series = isLiveWindow() && livePoint ? history2.concat([livePoint]) : history2;
         chartEl.innerHTML = `
         ${bag.metricHistoryNavHtml({
           hours,
@@ -4384,7 +4813,7 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
       };
       const refreshChart = async (force = false, livePoint = null) => {
         if (chartLoading) return;
-        if (!force && history.length && isLiveWindow() && livePoint) {
+        if (!force && history2.length && isLiveWindow() && livePoint) {
           paintChart(livePoint);
           return;
         }
@@ -4393,7 +4822,7 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
           const nowSec = Math.floor(Date.now() / 1e3);
           if (until > nowSec) until = nowSec;
           const data = await bag.loadContainerMetricHistory(id, { hours, until });
-          history = data.series || [];
+          history2 = data.series || [];
           fromSec = data.from || until - hours * 3600;
           until = data.until || until;
           paintChart(isLiveWindow() ? livePoint : null);
@@ -4458,7 +4887,7 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
             setStatus("is-paused", "Conteneur arr\xEAt\xE9");
             bag.applyStatsIconLevel(id, "off", "Conteneur arr\xEAt\xE9 \u2014 pas de charge");
             body.innerHTML = `<div class="info-box">D\xE9marrez le conteneur pour voir CPU, RAM et r\xE9seau en direct.</div>`;
-            if (!history.length) await refreshChart(true);
+            if (!history2.length) await refreshChart(true);
             return;
           }
           setStatus(isLiveWindow() ? "is-live" : "is-paused", isLiveWindow() ? "En direct" : "Historique");
@@ -4801,8 +5230,8 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
       let failMsg = "";
       if (all) {
         const [agg, aggImg] = await Promise.all([
-          bag.dockerAll("/containers/json?all=true"),
-          bag.dockerAll("/images/json").catch(() => ({ items: [] }))
+          bag.dockerAll("/containers/json?all=true&scope=mine"),
+          bag.dockerAll("/images/json?scope=mine").catch(() => ({ items: [] }))
         ]);
         list = agg.items;
         images = aggImg.items || [];
@@ -4811,8 +5240,8 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
         failMsg = (agg.failedNames || []).length ? ` N\u0153uds sans r\xE9ponse : ${(agg.failedNames || []).join(", ")}.` : "";
       } else {
         const [ctrs, imgs] = await Promise.all([
-          bag.Api.docker("/containers/json?all=true"),
-          bag.Api.docker("/images/json").catch(() => [])
+          bag.Api.docker("/containers/json?all=true&scope=mine"),
+          bag.Api.docker("/images/json?scope=mine").catch(() => [])
         ]);
         list = ctrs || [];
         images = imgs || [];
@@ -5134,8 +5563,8 @@ ${tip}`;
         if (!mount || typeof bag.renderTopologySectionHtml !== "function") return;
         try {
           const [netsData, ctrs] = await Promise.all([
-            bag.Api.docker("/networks"),
-            bag.Api.docker("/containers/json?all=true")
+            bag.Api.docker("/networks?scope=mine"),
+            bag.Api.docker("/containers/json?all=true&scope=mine")
           ]);
           const networks = Array.isArray(netsData?.Networks) ? netsData.Networks : Array.isArray(netsData) ? netsData : [];
           let containers = Array.isArray(ctrs) ? ctrs : [];
@@ -5960,16 +6389,16 @@ ${tip}`;
       const cveOn = bag.trivyOn();
       if (all) {
         const [aggImg, aggCtr] = await Promise.all([
-          bag.dockerAll("/images/json"),
-          bag.dockerAll("/containers/json?all=true")
+          bag.dockerAll("/images/json?scope=mine"),
+          bag.dockerAll("/containers/json?all=true&scope=mine")
         ]);
         list = aggImg.items;
         containers = aggCtr.items;
         partial = aggImg.failed > 0 || aggCtr.failed > 0;
       } else {
         const tasks = [
-          bag.Api.docker("/images/json"),
-          bag.Api.docker("/containers/json?all=true")
+          bag.Api.docker("/images/json?scope=mine"),
+          bag.Api.docker("/containers/json?all=true&scope=mine")
         ];
         if (cveOn) tasks.push(bag.Api.imageScans(bag.Api.getEndpointId()).catch(() => ({ Items: [] })));
         const [imgs, ctrs, scans] = await Promise.all(tasks);
@@ -6310,16 +6739,16 @@ ${tip}`;
       let partial = false;
       if (all) {
         const [aggVol, aggCtr] = await Promise.all([
-          bag.dockerAll("/volumes", { pick: (d) => d?.Volumes || [] }),
-          bag.dockerAll("/containers/json?all=true")
+          bag.dockerAll("/volumes?scope=mine", { pick: (d) => d?.Volumes || [] }),
+          bag.dockerAll("/containers/json?all=true&scope=mine")
         ]);
         volumes = isAdmin ? bag.mergeVolumeLists(aggVol.items, bag.bindsFromContainers(aggCtr.items)) : aggVol.items || [];
         containers = aggCtr.items;
         partial = aggVol.failed > 0 || aggCtr.failed > 0;
       } else {
         const [data, ctrs, binds] = await Promise.all([
-          bag.Api.docker("/volumes"),
-          bag.Api.docker("/containers/json?all=true"),
+          bag.Api.docker("/volumes?scope=mine"),
+          bag.Api.docker("/containers/json?all=true&scope=mine"),
           bag.Api.bindVolumes().catch(() => ({ Volumes: [] }))
         ]);
         containers = ctrs || [];
@@ -7159,16 +7588,16 @@ ${tip}`;
       let partial = false;
       if (all) {
         const [aggNet, aggCtr] = await Promise.all([
-          bag.dockerAll("/networks"),
-          bag.dockerAll("/containers/json?all=true")
+          bag.dockerAll("/networks?scope=mine"),
+          bag.dockerAll("/containers/json?all=true&scope=mine")
         ]);
         list = aggNet.items;
         containers = aggCtr.items;
         partial = aggNet.failed > 0 || aggCtr.failed > 0;
       } else {
         const [nets, ctrs] = await Promise.all([
-          bag.Api.docker("/networks"),
-          bag.Api.docker("/containers/json?all=true")
+          bag.Api.docker("/networks?scope=mine"),
+          bag.Api.docker("/containers/json?all=true&scope=mine")
         ]);
         list = nets || [];
         containers = ctrs || [];
@@ -7544,6 +7973,41 @@ ${tip}`;
 
   // public/assets/js/src/views/stacks.js
   function install10() {
+    bag.openStacksHelpModal = function openStacksHelpModal() {
+      bag.closeAppModal?.();
+      const host = bag.modalHost();
+      host.innerHTML = `
+      <div class="modal-backdrop">
+        <div class="modal modal-form modal-form-wide" role="dialog" aria-modal="true">
+          <div class="modal-head">
+            <div>
+              <h3>Aide stacks Compose</h3>
+              <div class="modal-sub">D\xE9ploiement, partage, planification et mise \xE0 jour</div>
+            </div>
+            <button type="button" class="icon-btn" data-close-modal title="Fermer" aria-label="Fermer">\u2715</button>
+          </div>
+          <div class="table-wrap" style="margin-bottom:1rem">
+            <table class="data">
+              <thead><tr><th>Action</th><th>Explication</th></tr></thead>
+              <tbody>
+                <tr><td>D\xE9marrer / arr\xEAter / red\xE9marrer</td><td>Contr\xF4le imm\xE9diat de la stack enti\xE8re.</td></tr>
+                <tr><td>Pull + red\xE9ployer</td><td>Tire les images puis relance la stack avec le Compose enregistr\xE9.</td></tr>
+                <tr><td>Planifications</td><td>Scheduler stack-only : start, stop ou restart sur cron.</td></tr>
+                <tr><td>Exporter</td><td>Archive compose + volumes exportables selon les limites pr\xE9vues.</td></tr>
+                <tr><td>Enregistrer comme template</td><td>Transforme une stack existante en template r\xE9utilisable.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="muted" style="margin:0 0 12px">
+            Les stacks restent li\xE9es \xE0 un n\u0153ud, mais l\u2019interface sait agr\xE9ger la lecture sur plusieurs n\u0153uds.
+          </p>
+          <div class="actions-bar">
+            <button type="button" class="btn" data-close-modal>Fermer</button>
+          </div>
+        </div>
+      </div>`;
+      bag.bindAppModalChrome();
+    };
     bag.viewStacks = async function viewStacks() {
       const all = bag.isAllNodes();
       if (bag.state.route === "stacks/new") {
@@ -7614,6 +8078,7 @@ ${tip}`;
         ${all ? "" : `<a class="btn btn-info btn-create" href="#stacks/new" title="Cr\xE9er une stack">
           <span class="btn-ico">${bag.ico("plus")}</span><span>Cr\xE9er une stack</span>
         </a>`}
+        <button type="button" class="btn btn-sm" id="stacks-help">Aide</button>
         ${bag.bulkDeleteBtnHtml()}
         <div class="spacer"></div>
         <span class="muted" style="font-size:12px">\u25CF vert = \xE0 jour \xB7 \u25CF orange = mise \xE0 jour dispo \xB7 cache 24 h</span>
@@ -7631,9 +8096,10 @@ ${tip}`;
           ${bag.sortTh("Cr\xE9\xE9", "created", "stacks")}
           <th>Actions</th>
         </tr></thead>
-        <tbody>${rows || `<tr><td colspan="${colSpan}" class="empty">Aucune stack disponible.</td></tr>`}</tbody>
+        <tbody>${rows || `<tr><td colspan="${colSpan}" class="empty">${all ? "Aucune stack sur aucun n\u0153ud." : `Aucune stack sur ce n\u0153ud (${bag.esc(bag.endpointLabel(bag.state.endpointId))}). Les stacks Compose sont souvent sur \xAB local \xBB \u2014 changez le s\xE9lecteur de n\u0153ud en haut, ou choisissez \xAB Tous les n\u0153uds \xBB.`}</td></tr>`}</tbody>
       </table></div>`, { subtitle: all ? "Vue agr\xE9g\xE9e" : "Projets Compose" });
       bag.bindRefresh();
+      document.getElementById("stacks-help")?.addEventListener("click", () => bag.openStacksHelpModal());
       bag.bindShareButtons();
       bag.bindMoreActions();
       bag.bindPagedSearch("stacks");
@@ -8157,7 +8623,7 @@ ${title}`;
   web:
     image: nginx:alpine
     ports:
-      - "8090:80"
+      - "0:80"
   `;
       const initialEnv = Array.isArray(existing?.Env) ? existing.Env : [];
       bag.root.innerHTML = bag.shell(isEdit ? "Modifier la stack" : "Cr\xE9er une stack", `
@@ -8170,6 +8636,9 @@ ${title}`;
 
       <div class="form-group">
         <label class="field-label">Fichier Compose <span class="req">*</span></label>
+        <div class="info-box" style="margin-bottom:10px">
+          Port h\xF4te <code>0</code> (ex. <code>"0:80"</code>) : Docker choisit un port libre, puis WharfMaster le <strong>fige</strong> dans le Compose apr\xE8s d\xE9ploiement.
+        </div>
         <div class="code-editor code-editor-yaml">
           <div class="code-editor-bar">
             <span class="yaml-hint muted">YAML \xB7 indentation 2 espaces</span>
@@ -8328,11 +8797,17 @@ ${title}`;
             }
             return;
           }
+          let saved;
           if (isEdit) {
             bag.rememberListFocus({ id: String(existing.Id), name: existing.Name || name || "", y: 0 });
-            await bag.Api.updateStack(existing.Id, content, Env, pullImages);
+            saved = await bag.Api.updateStack(existing.Id, content, Env, pullImages);
           } else {
-            await bag.Api.createStack(name, content, Env, pullImages);
+            saved = await bag.Api.createStack(name, content, Env, pullImages);
+          }
+          const pinned = Array.isArray(saved?.PinnedPorts) ? saved.PinnedPorts : [];
+          if (pinned.length && errBox) {
+            const detail = pinned.map((p) => `${p.service || "?"}:${p.containerPort} \u2192 h\xF4te ${p.hostPort}`).join(" \xB7 ");
+            errBox.innerHTML = `<div class="info-box">Ports fig\xE9s : ${bag.esc(detail)}</div>`;
           }
           const cur = (location.hash || "").replace(/^#/, "") || "stacks";
           if (cur === "stacks") await bag.viewStacks();
@@ -8560,6 +9035,7 @@ ${title}`;
           ${bag.iconBtn({ act: "restart", id: stack.Id, title: stackRunning ? "Red\xE9marrer" : "Stack arr\xEAt\xE9e", icon: "restart", disabled: !stackRunning })}
           ${bag.iconBtn({ elId: "edit", title: "\xC9diteur", icon: "edit", info: true })}
           ${bag.iconBtn({ title: "Partager", icon: "users", info: true, shareType: "stack", shareKey: String(stack.Id) })}
+          ${bag.iconBtn({ elId: "stack-as-template", title: "Enregistrer comme template", icon: "templates", info: true })}
           ${bag.iconBtn({ elId: "stack-pull-redeploy", title: "Pull images + red\xE9ployer", icon: "pull" })}
           ${bag.iconBtn({ act: "remove", id: stack.Id, title: "Supprimer", icon: "remove", danger: true })}
         </div>
@@ -8623,6 +9099,9 @@ ${title}`;
       if (editBtn) {
         editBtn.onclick = () => bag.showStackEditor({ Id: stack.Id, Name: stack.Name, content: file.StackFileContent, Env: stack.Env || [] });
       }
+      document.getElementById("stack-as-template")?.addEventListener("click", () => {
+        bag.openSaveStackAsTemplate(stack, file.StackFileContent || "");
+      });
       bag.onBusyClick(document.getElementById("stack-export"), async () => {
         const status = document.getElementById("stack-export-status");
         const setStatus = (html) => {
@@ -8892,8 +9371,797 @@ ${title}`;
     };
   }
 
-  // public/assets/js/src/views/registries.js
+  // public/assets/js/src/views/templates.js
   function install11() {
+    const SLUG_RE = /^[a-z0-9][a-z0-9_-]{2,63}$/;
+    const isPortKey = (key, label = "") => /PORT/i.test(String(key || "")) || /\bport\b/i.test(String(label || ""));
+    const portDefault = (key, label, fallback = "") => isPortKey(key, label) ? "0" : fallback;
+    const RESERVED_KEYS = /* @__PURE__ */ new Set(["USER", "USERNAME", "USERID", "UUID", "DATE", "TIMESTAMP", "RANDOMPASSWORD", "INC"]);
+    const defaultCompose = `services:
+  app:
+    image: nginx:alpine
+    container_name: [[APP_NAME]]
+    environment:
+      OWNER: "[[user]]"
+      APP_PASSWORD: "[[APP_PASSWORD]]"
+    ports:
+      - "[[HOST_PORT]]:80"
+`;
+    const sampleBuiltins = () => ({
+      user: bag.state.user?.Username || "demo",
+      username: bag.state.user?.Username || "demo",
+      userid: String(bag.state.user?.Id || 1),
+      uuid: "550e8400-e29b-41d4-a716-446655440000",
+      date: "2026-12-04",
+      timestamp: "20261204-120000",
+      randompassword: "ExemplePass123!",
+      inc: "1"
+    });
+    const renderTemplatePreview = (yaml, variables = []) => {
+      const values = sampleBuiltins();
+      (variables || []).forEach((v) => {
+        const key = String(v.Key || "").trim();
+        if (!key) return;
+        values[key.toLowerCase()] = String(v.Default ?? `${key.toLowerCase()}-demo`);
+      });
+      return String(yaml || "").replace(/\[\[([A-Za-z0-9_:-]+)\]\]/g, (_m, token) => {
+        const raw = String(token || "");
+        const [base, arg] = raw.split(":", 2);
+        const lower = String(base || "").toLowerCase();
+        if (lower === "randompassword") {
+          return arg ? `Pass${arg}!` : values.randompassword;
+        }
+        if (lower === "inc") {
+          return "1";
+        }
+        return values[lower] ?? `__${raw}__`;
+      });
+    };
+    const analyzeTemplateDraft = (yaml, variables = []) => {
+      const messages = [];
+      const declared = /* @__PURE__ */ new Set();
+      const unused = [];
+      const missing = /* @__PURE__ */ new Set();
+      (variables || []).forEach((v) => {
+        const key = String(v.Key || "").trim().toUpperCase();
+        if (key) declared.add(key);
+      });
+      const seen = /* @__PURE__ */ new Set();
+      const matches = String(yaml || "").matchAll(/\[\[([A-Za-z0-9_:-]+)\]\]/g);
+      for (const match of matches) {
+        const base = String(match[1] || "").split(":", 1)[0].trim().toUpperCase();
+        if (!base || RESERVED_KEYS.has(base)) continue;
+        seen.add(base);
+        if (!declared.has(base)) missing.add(base);
+      }
+      declared.forEach((key) => {
+        if (!seen.has(key)) unused.push(key);
+      });
+      if (!/^\s*services\s*:/mi.test(String(yaml || ""))) {
+        messages.push({ level: "error", text: "Le YAML doit contenir au moins une section services:." });
+      }
+      if (missing.size) {
+        messages.push({ level: "error", text: `Variables pr\xE9sentes dans le YAML mais absentes du formulaire: ${Array.from(missing).join(", ")}` });
+      }
+      if (unused.length) {
+        messages.push({ level: "warn", text: `Variables d\xE9clar\xE9es mais non utilis\xE9es dans le YAML: ${unused.join(", ")}` });
+      }
+      return messages;
+    };
+    bag.openTemplateVariablesHelpModal = function openTemplateVariablesHelpModal() {
+      bag.closeAppModal?.();
+      const host = bag.modalHost();
+      host.innerHTML = `
+      <div class="modal-backdrop">
+        <div class="modal modal-form modal-form-wide" role="dialog" aria-modal="true">
+          <div class="modal-head">
+            <div>
+              <h3>Aide variables template</h3>
+              <div class="modal-sub">Placeholders <code>[[...]]</code> disponibles dans le Compose et dans les valeurs par d\xE9faut</div>
+            </div>
+            <button type="button" class="icon-btn" data-close-modal title="Fermer" aria-label="Fermer">\u2715</button>
+          </div>
+
+          <div class="section-title">Built-ins automatiques</div>
+          <div class="table-wrap" style="margin-bottom:1rem">
+            <table class="data">
+              <thead><tr><th>Placeholder</th><th>R\xE9sultat</th><th>Exemple</th></tr></thead>
+              <tbody>
+                <tr><td class="mono">[[user]]</td><td>nom du user connect\xE9</td><td class="mono">mike</td></tr>
+                <tr><td class="mono">[[username]]</td><td>alias de <code>[[user]]</code></td><td class="mono">mike</td></tr>
+                <tr><td class="mono">[[userid]]</td><td>ID num\xE9rique du user</td><td class="mono">12</td></tr>
+                <tr><td class="mono">[[uuid]]</td><td>UUID al\xE9atoire</td><td class="mono">550e8400-e29b-41d4-a716-446655440000</td></tr>
+                <tr><td class="mono">[[date]]</td><td>date du d\xE9ploiement</td><td class="mono">2026-12-04</td></tr>
+                <tr><td class="mono">[[timestamp]]</td><td>horodatage du d\xE9ploiement</td><td class="mono">20261204-2329</td></tr>
+                <tr><td class="mono">[[randompassword]]</td><td>mot de passe al\xE9atoire (24 car. par d\xE9faut)</td><td class="mono">S3cr3t...</td></tr>
+                <tr><td class="mono">[[randompassword:16]]</td><td>mot de passe al\xE9atoire avec longueur forc\xE9e</td><td class="mono">16 caract\xE8res</td></tr>
+                <tr><td class="mono">[[inc]]</td><td>compteur auto-incr\xE9ment\xE9</td><td class="mono">7</td></tr>
+                <tr><td class="mono">[[inc:ns]]</td><td>compteur auto-incr\xE9ment\xE9 par namespace</td><td class="mono">3</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="section-title">Variables utilisateur</div>
+          <p class="muted" style="margin:0 0 12px">
+            Toute variable de la forme <code>[[MA_VARIABLE]]</code> peut devenir un champ du formulaire de d\xE9ploiement.
+            Ajoutez-la dans le YAML puis utilisez <strong>D\xE9tecter depuis le YAML</strong>.
+          </p>
+          <div class="table-wrap" style="margin-bottom:1rem">
+            <table class="data">
+              <thead><tr><th>Exemple</th><th>Usage</th></tr></thead>
+              <tbody>
+                <tr><td class="mono">[[APP_NAME]]</td><td>nom de conteneur, hostname, label...</td></tr>
+                <tr><td class="mono">[[DB_PASSWORD]]</td><td>mot de passe applicatif</td></tr>
+                <tr><td class="mono">[[HOST_PORT]]</td><td>port publi\xE9 sur l\u2019h\xF4te ; <code>0</code> = auto Docker puis fig\xE9</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="section-title">Exemples rapides</div>
+          <pre class="compose-preview cm-s-wharf" style="margin-bottom:12px">container_name: app-[[user]]-[[inc]]
+MYSQL_ROOT_PASSWORD: "[[randompassword:24]]"
+ports:
+  - "[[HOST_PORT]]:80"
+labels:
+  deployed_by: "[[user]]"
+  deployed_at: "[[timestamp]]"</pre>
+
+          <div class="actions-bar">
+            <button type="button" class="btn" data-close-modal>Fermer</button>
+          </div>
+        </div>
+      </div>`;
+      bag.bindAppModalChrome();
+    };
+    bag.templateVisibilityBadge = function templateVisibilityBadge(t) {
+      const v = t.Visibility || (t.IsPublic ? "public" : t.ShareCount > 0 ? "shared" : "private");
+      if (v === "public") return '<span class="badge badge-running" title="Visible par tous"><span class="badge-dot"></span>Public</span>';
+      if (v === "shared") return '<span class="badge badge-paused" title="Partag\xE9"><span class="badge-dot"></span>Partag\xE9</span>';
+      return '<span class="badge badge-created" title="Priv\xE9"><span class="badge-dot"></span>Priv\xE9</span>';
+    };
+    bag.viewTemplates = async function viewTemplates() {
+      if (bag.state.route === "templates/new") {
+        bag.showTemplateEditor(null);
+        return;
+      }
+      const filter = bag.state.templateFilter || "";
+      let list = [];
+      try {
+        list = await bag.Api.templates(filter);
+      } catch (err) {
+        bag.root.innerHTML = bag.shell("Templates", `
+        ${bag.pageHeader("Templates")}
+        <div class="error-box">${bag.esc(err.message || String(err))}</div>`);
+        return;
+      }
+      const rows = (list || []).map((t) => {
+        const search = `${t.Title} ${t.Slug} ${t.OwnerUsername} ${t.Description}`.toLowerCase();
+        const desc = String(t.Description || "").slice(0, 120) + (String(t.Description || "").length > 120 ? "\u2026" : "");
+        return `<tr data-search="${bag.esc(search)}">
+        <td>
+          <strong><a href="#templates/${t.Id}">${bag.esc(t.Title)}</a></strong>
+          <div class="muted mono" style="font-size:12px">${bag.esc(t.Slug)}</div>
+        </td>
+        <td>${bag.templateVisibilityBadge(t)}</td>
+        <td>@${bag.esc(t.OwnerUsername || "?")}</td>
+        <td class="muted" style="max-width:280px">${bag.esc(desc)}</td>
+        <td class="actions"><div class="quick-actions">
+          ${bag.iconBtn({ deployTpl: t.Id, title: "D\xE9ployer", icon: "start", success: true })}
+          ${bag.iconBtn({ title: "Dupliquer", icon: "copy", info: true, duplicateTpl: t.Id })}
+          ${t.CanManage ? bag.iconBtn({ tag: "a", href: `#templates/${t.Id}/edit`, title: "\xC9diter", icon: "edit", info: true }) : ""}
+          ${t.CanManage ? bag.iconBtn({ title: "Partager", icon: "users", info: true, shareType: "template", shareKey: String(t.Id) }) : ""}
+          ${t.CanManage ? bag.iconBtn({ del: t.Id, title: "Supprimer", icon: "remove", danger: true }) : ""}
+        </div></td>
+      </tr>`;
+      }).join("");
+      const filterBtns = [
+        ["", "Tous"],
+        ["mine", "Les miens"],
+        ["public", "Publics"],
+        ["shared", "Partag\xE9s"]
+      ].map(
+        ([v, label]) => `<button type="button" class="btn btn-sm${filter === v ? " btn-primary" : ""}" data-tpl-filter="${bag.esc(v)}">${label}</button>`
+      ).join(" ");
+      bag.root.innerHTML = bag.shell("Templates", `
+      ${bag.pageHeader("Templates")}
+      <p class="muted" style="margin:0 0 12px">Catalogue de stacks Compose pr\xEAts \xE0 d\xE9ployer \u2014 variables <code>[[\u2026]]</code>, attribution obligatoire.</p>
+      <div class="toolbar">
+        <input class="search" id="filter" type="search" placeholder="Rechercher\u2026" value="${bag.esc(bag.state.filters.templates || "")}">
+        <a class="btn btn-info btn-create" href="#templates/new" title="Cr\xE9er un template">
+          <span class="btn-ico">${bag.ico("plus")}</span><span>Nouveau template</span>
+        </a>
+        <div class="spacer"></div>
+        <div class="btn-group" style="display:flex;gap:6px;flex-wrap:wrap">${filterBtns}</div>
+        <span class="muted mono" id="filter-count">${(list || []).length}</span>
+      </div>
+      <div class="table-wrap"><table class="data">
+        <thead><tr><th>Titre</th><th>Visibilit\xE9</th><th>Auteur</th><th>Description</th><th></th></tr></thead>
+        <tbody>${rows || `<tr><td colspan="5" class="empty">Aucun template</td></tr>`}</tbody>
+      </table></div>`);
+      bag.bindPagedSearch("templates");
+      bag.bindTemplateDuplicateButtons();
+      bag.bindShareButtons();
+      bag.bindTemplateDeployButtons();
+      bag.root.querySelectorAll("[data-tpl-filter]").forEach((btn) => {
+        btn.onclick = () => {
+          bag.state.templateFilter = btn.dataset.tplFilter || "";
+          bag.viewTemplates();
+        };
+      });
+      bag.root.querySelectorAll("[data-del]").forEach((btn) => {
+        bag.onBusyClick(btn, async (el) => {
+          await bag.Api.deleteTemplate(el.dataset.del);
+          await bag.viewTemplates();
+        }, { confirm: "Supprimer ce template ?", minMs: 250 });
+      });
+    };
+    bag.viewTemplateDetail = async function viewTemplateDetail(id) {
+      let t;
+      try {
+        t = await bag.Api.template(id);
+      } catch (err) {
+        bag.root.innerHTML = bag.shell("Template", `
+        ${bag.pageHeader("Template")}
+        <div class="error-box">${bag.esc(err.message || String(err))}</div>
+        <a class="btn" href="#templates">Retour</a>`);
+        return;
+      }
+      const vars = (t.Variables || []).map(
+        (v) => `<tr>
+        <td class="mono">${bag.esc(v.Key)}</td>
+        <td>${bag.esc(v.Label || v.Key)}</td>
+        <td>${bag.esc(v.Type || "string")}${v.Required ? " \xB7 requis" : ""}</td>
+        <td class="mono muted">${bag.esc(v.Default || "")}</td>
+      </tr>`
+      ).join("");
+      bag.root.innerHTML = bag.shell(`Template \xB7 ${t.Title}`, `
+      ${bag.pageHeader(t.Title, false)}
+      <div class="toolbar">
+        ${bag.iconBtn({ tag: "a", href: "#templates", title: "Retour", icon: "back" })}
+        <div class="quick-actions">
+          ${bag.iconBtn({ deployTpl: t.Id, title: "D\xE9ployer", icon: "start", success: true })}
+          ${bag.iconBtn({ title: "Dupliquer", icon: "copy", info: true, duplicateTpl: t.Id })}
+          ${t.CanManage ? bag.iconBtn({ tag: "a", href: `#templates/${t.Id}/edit`, title: "\xC9diter", icon: "edit", info: true }) : ""}
+          ${t.CanManage ? bag.iconBtn({ title: "Partager", icon: "users", info: true, shareType: "template", shareKey: String(t.Id) }) : ""}
+          ${t.CanManage ? bag.iconBtn({ del: t.Id, title: "Supprimer", icon: "remove", danger: true }) : ""}
+        </div>
+      </div>
+      <div class="panel" style="margin-bottom:1rem">
+        <dl class="kv">
+          <dt>Slug</dt><dd class="mono">${bag.esc(t.Slug)}</dd>
+          <dt>Visibilit\xE9</dt><dd>
+            ${bag.templateVisibilityBadge(t)}
+            ${t.CanManage ? '<div class="muted" style="font-size:12.5px;margin-top:6px">Modifier via le bouton Partager</div>' : ""}
+          </dd>
+          <dt>Auteur</dt><dd>@${bag.esc(t.OwnerUsername || "?")}</dd>
+          <dt>Cr\xE9\xE9</dt><dd class="muted">${bag.esc(bag.fmtTs?.(t.CreatedAt) || t.CreatedAt || "\u2014")}</dd>
+        </dl>
+      </div>
+      <div class="section-title">Documentation</div>
+      <div class="panel" style="margin-bottom:1rem;white-space:pre-wrap">${bag.esc(t.Description || "")}</div>
+      <div class="section-title">Variables</div>
+      <div class="table-wrap" style="margin-bottom:1rem">
+        <table class="data">
+          <thead><tr><th>Cl\xE9</th><th>Libell\xE9</th><th>Type</th><th>D\xE9faut</th></tr></thead>
+          <tbody>${vars || `<tr><td colspan="4" class="muted">Aucune variable utilisateur (built-ins seuls)</td></tr>`}</tbody>
+        </table>
+      </div>
+      <div class="section-title">Compose</div>
+      <pre class="compose-preview cm-s-wharf" id="tpl-compose-preview"></pre>
+      <p class="muted" style="margin-top:10px;font-size:12.5px">
+        Built-ins : <code>[[user]]</code> <code>[[randompassword]]</code> <code>[[inc]]</code> <code>[[uuid]]</code> <code>[[date]]</code> <code>[[timestamp]]</code>
+        <button type="button" class="btn btn-sm" id="tpl-vars-help-detail" style="margin-left:8px">Aide variables</button>
+      </p>
+      <div class="section-title">Historique des versions</div>
+      <div class="panel" id="tpl-version-history">Chargement\u2026</div>
+    `);
+      const preview = document.getElementById("tpl-compose-preview");
+      if (preview) {
+        if (typeof CodeMirror !== "undefined" && CodeMirror.runMode) {
+          CodeMirror.runMode(t.ComposeYaml || "", "yaml", preview);
+        } else {
+          preview.textContent = t.ComposeYaml || "";
+        }
+      }
+      bag.bindShareButtons();
+      bag.bindTemplateDeployButtons();
+      bag.bindTemplateDuplicateButtons();
+      (async () => {
+        const host = document.getElementById("tpl-version-history");
+        if (!host) return;
+        try {
+          const versions = await bag.Api.templateVersions(t.Id);
+          host.innerHTML = versions.length ? `
+          <div class="table-wrap">
+            <table class="data">
+              <thead><tr><th>Version</th><th>Quand</th><th>Auteur</th><th>Note</th><th></th></tr></thead>
+              <tbody>${versions.map((v) => `
+                <tr>
+                  <td class="mono">v${bag.esc(v.VersionNo)}</td>
+                  <td>${bag.esc(bag.fmtTs?.(v.CreatedAt) || v.CreatedAt || "\u2014")}</td>
+                  <td>@${bag.esc(v.CreatedByUsername || "?")}</td>
+                  <td>${bag.esc(v.Note || "Snapshot")}</td>
+                  <td class="actions">${t.CanManage ? `<button type="button" class="btn btn-sm" data-restore-version="${v.Id}">Restaurer</button>` : ""}</td>
+                </tr>`).join("")}</tbody>
+            </table>
+          </div>` : '<div class="muted">Aucune version enregistr\xE9e.</div>';
+          host.querySelectorAll("[data-restore-version]").forEach((btn) => {
+            bag.onBusyClick(btn, async (el) => {
+              await bag.Api.restoreTemplateVersion(t.Id, el.dataset.restoreVersion);
+              await bag.viewTemplateDetail(t.Id);
+            }, { confirm: "Restaurer cette version du template ?", minMs: 300, disableSiblings: false });
+          });
+        } catch (err) {
+          host.innerHTML = `<div class="error-box">${bag.esc(err.message || String(err))}</div>`;
+        }
+      })();
+      document.getElementById("tpl-vars-help-detail")?.addEventListener("click", () => bag.openTemplateVariablesHelpModal());
+      bag.root.querySelectorAll("[data-del]").forEach((btn) => {
+        bag.onBusyClick(btn, async (el) => {
+          await bag.Api.deleteTemplate(el.dataset.del);
+          location.hash = "#templates";
+        }, { confirm: "Supprimer ce template ?", minMs: 250 });
+      });
+    };
+    bag.bindTemplateDuplicateButtons = function bindTemplateDuplicateButtons() {
+      bag.root.querySelectorAll("[data-duplicate-tpl]").forEach((btn) => {
+        bag.onBusyClick(btn, async (el) => {
+          const created = await bag.Api.duplicateTemplate(el.dataset.duplicateTpl);
+          bag.state.templateReturnToListOnSave = String(created.Id || "");
+          location.hash = `#templates/${created.Id}/edit`;
+        }, { minMs: 250, disableSiblings: false });
+      });
+    };
+    bag.bindTemplateDeployButtons = function bindTemplateDeployButtons() {
+      bag.root.querySelectorAll("[data-deploy-tpl]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const id = btn.dataset.deployTpl;
+          if (id) bag.openDeployTemplate(id);
+        });
+      });
+    };
+    bag.showTemplateEditor = async function showTemplateEditor(idOrExisting) {
+      let existing = null;
+      if (idOrExisting && typeof idOrExisting === "object") {
+        existing = idOrExisting;
+      } else if (idOrExisting) {
+        try {
+          existing = await bag.Api.template(idOrExisting);
+        } catch (err) {
+          bag.root.innerHTML = bag.shell("Template", `<div class="error-box">${bag.esc(err.message)}</div>`);
+          return;
+        }
+        if (!existing.CanManage) {
+          location.hash = `#templates/${existing.Id}`;
+          return;
+        }
+      }
+      const isEdit = !!(existing && existing.Id);
+      const returnToListAfterSave = isEdit && String(bag.state.templateReturnToListOnSave || "") === String(existing?.Id || "");
+      const vars = Array.isArray(existing?.Variables) ? existing.Variables : [
+        { Key: "APP_NAME", Label: "Nom de l\u2019application", Type: "string", Required: true, Default: "", Help: "" },
+        { Key: "APP_PASSWORD", Label: "Mot de passe", Type: "password", Required: true, Default: "[[randompassword]]", Help: "" },
+        { Key: "HOST_PORT", Label: "Port h\xF4te", Type: "number", Required: true, Default: "0", Help: "0 = auto Docker, fig\xE9 apr\xE8s d\xE9ploiement" }
+      ];
+      bag.root.innerHTML = bag.shell(isEdit ? "Modifier le template" : "Nouveau template", `
+      ${bag.pageHeader(isEdit ? "Modifier le template" : "Nouveau template", false)}
+      <div id="tpl-err"></div>
+      <div class="form-group">
+        <label class="field-label">Titre <span class="req">*</span></label>
+        <input id="tpl-title" value="${bag.esc(existing?.Title || "")}" placeholder="ex. WordPress simple" maxlength="80">
+      </div>
+      <div class="form-group">
+        <label class="field-label">Slug <span class="req">*</span></label>
+        <input id="tpl-slug" class="mono" value="${bag.esc(existing?.Slug || "")}" placeholder="ex. wordpress-simple" ${isEdit ? "" : ""}>
+        <p class="field-hint muted">Identifiant unique : 3\u201364 car., <code>a-z 0-9 _ -</code>. L\u2019auteur (@${bag.esc(bag.state.user?.Username || "")}) reste affich\xE9 partout.</p>
+      </div>
+      <div class="form-group">
+        <label class="field-label">Description / documentation <span class="req">*</span></label>
+        <textarea id="tpl-desc" rows="4" placeholder="Expliquez ce que fait le template, les pr\xE9requis, les ports\u2026 (min. 20 caract\xE8res)">${bag.esc(existing?.Description || "")}</textarea>
+      </div>
+      <div class="form-group">
+        <label class="field-inline" style="gap:8px;cursor:pointer;align-items:flex-start">
+          <input type="checkbox" id="tpl-public" ${existing?.IsPublic ? "checked" : ""} style="margin-top:3px">
+          <span>
+            <strong>Toute l\u2019infra</strong>
+            <span class="muted" style="display:block;font-size:12.5px;margin-top:2px;font-weight:400">
+              D\xE9coch\xE9 = aucun partage (d\xE9faut). Vous pourrez aussi g\xE9rer \xE7a plus tard via Partager.
+            </span>
+          </span>
+        </label>
+      </div>
+      <div class="form-group">
+        <label class="field-label">Fichier Compose <span class="req">*</span></label>
+        <div class="code-editor code-editor-yaml">
+          <div class="code-editor-bar">
+            <span class="yaml-hint muted">YAML \xB7 placeholders <code>[[VAR]]</code> / built-ins</span>
+            <button type="button" class="btn btn-sm" id="tpl-vars-help">Aide variables</button>
+          </div>
+          <textarea id="tpl-file">${bag.esc(existing?.ComposeYaml || defaultCompose)}</textarea>
+        </div>
+      </div>
+      <div class="section-title">Variables \xE0 remplir au d\xE9ploiement</div>
+      <div class="toolbar env-toolbar">
+        <button type="button" class="btn btn-sm" id="add-tvar">+ Variable</button>
+        <button type="button" class="btn btn-sm" id="detect-tvar">D\xE9tecter depuis le YAML</button>
+        <button type="button" class="btn btn-sm" id="preview-tpl">Aper\xE7u rendu</button>
+      </div>
+      <div class="env-list" id="tvar-list"></div>
+      <div id="tpl-validation" style="margin-top:12px"></div>
+      <div class="actions-bar" style="margin-top:18px">
+        <button class="btn btn-primary" id="tpl-save">${isEdit ? "Enregistrer" : "Cr\xE9er le template"}</button>
+        ${isEdit ? '<button type="button" class="btn" id="tpl-duplicate">Dupliquer</button>' : ""}
+        <button type="button" class="btn" id="tpl-cancel" style="margin-left:8px">Annuler</button>
+      </div>
+    `);
+      const list = document.getElementById("tvar-list");
+      const addVarRow = (v = {}) => {
+        const key = v.Key || "";
+        const label = v.Label || "";
+        const def = isPortKey(key, label) ? "0" : v.Default !== void 0 && v.Default !== null && String(v.Default) !== "" ? String(v.Default) : "";
+        const type = v.Type || (isPortKey(key, label) ? "number" : "string");
+        const row = document.createElement("div");
+        row.className = "tvar-card";
+        row.innerHTML = `
+        <div class="tvar-card-top">
+          <label class="tvar-field tvar-field-key">
+            <span class="tvar-field-lab">Cl\xE9</span>
+            <input class="tvar-key mono" placeholder="APP_NAME" value="${bag.esc(key)}" autocomplete="off" spellcheck="false">
+          </label>
+          <label class="tvar-field tvar-field-grow">
+            <span class="tvar-field-lab">Libell\xE9</span>
+            <input class="tvar-label" placeholder="Nom affich\xE9" value="${bag.esc(label)}" autocomplete="off">
+          </label>
+          <label class="tvar-field tvar-field-type">
+            <span class="tvar-field-lab">Type</span>
+            <select class="tvar-type">
+              <option value="string"${type === "string" ? " selected" : ""}>string</option>
+              <option value="password"${type === "password" ? " selected" : ""}>password</option>
+              <option value="number"${type === "number" ? " selected" : ""}>number</option>
+              <option value="text"${type === "text" ? " selected" : ""}>text</option>
+            </select>
+          </label>
+          <button type="button" class="icon-btn tvar-remove" title="Retirer" aria-label="Retirer">\u2715</button>
+        </div>
+        <div class="tvar-card-bottom">
+          <label class="tvar-field tvar-field-grow">
+            <span class="tvar-field-lab">Valeur par d\xE9faut</span>
+            <input class="tvar-default mono" placeholder="0 pour un port \xB7 [[randompassword]] \xB7 [[user]]" value="${bag.esc(def)}" autocomplete="off">
+          </label>
+          <label class="tvar-req-lab" title="Obligatoire au d\xE9ploiement">
+            <input type="checkbox" class="tvar-req"${v.Required ? " checked" : ""}>
+            <span>requis</span>
+          </label>
+        </div>`;
+        const keyInp = row.querySelector(".tvar-key");
+        const defInp = row.querySelector(".tvar-default");
+        const typeSel = row.querySelector(".tvar-type");
+        const syncPortDefaults = () => {
+          const k = keyInp?.value?.trim() || "";
+          const lab = row.querySelector(".tvar-label")?.value || "";
+          if (!isPortKey(k, lab)) return;
+          if (typeSel && typeSel.value === "string") typeSel.value = "number";
+          if (defInp) defInp.value = "0";
+        };
+        keyInp?.addEventListener("change", syncPortDefaults);
+        keyInp?.addEventListener("blur", syncPortDefaults);
+        row.querySelector(".tvar-remove")?.addEventListener("click", () => row.remove());
+        list?.appendChild(row);
+      };
+      vars.forEach(addVarRow);
+      const titleEl = document.getElementById("tpl-title");
+      const slugEl = document.getElementById("tpl-slug");
+      if (!isEdit) {
+        titleEl?.addEventListener("input", () => {
+          if (slugEl.dataset.touched === "1") return;
+          const s = titleEl.value.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
+          slugEl.value = s;
+        });
+        slugEl?.addEventListener("input", () => {
+          slugEl.dataset.touched = "1";
+        });
+      }
+      const ta = document.getElementById("tpl-file");
+      const yamlEditor = typeof bag.mountYamlEditor === "function" ? bag.mountYamlEditor(ta) : null;
+      const readCompose = () => yamlEditor ? yamlEditor.getValue() : ta?.value || "";
+      const readVariables = () => {
+        const out = [];
+        list?.querySelectorAll(".tvar-card").forEach((row) => {
+          const Key = row.querySelector(".tvar-key")?.value?.trim().toUpperCase() || "";
+          if (!Key) return;
+          out.push({
+            Key,
+            Label: row.querySelector(".tvar-label")?.value?.trim() || Key,
+            Type: row.querySelector(".tvar-type")?.value || "string",
+            Required: !!row.querySelector(".tvar-req")?.checked,
+            Default: row.querySelector(".tvar-default")?.value ?? ""
+          });
+        });
+        return out;
+      };
+      const refreshValidation = () => {
+        const host = document.getElementById("tpl-validation");
+        if (!host) return;
+        const messages = analyzeTemplateDraft(readCompose(), readVariables());
+        host.innerHTML = messages.length ? messages.map(
+          (m) => `<div class="${m.level === "error" ? "error-box" : "info-box"}" style="margin-bottom:8px">${bag.esc(m.text)}</div>`
+        ).join("") : '<div class="info-box">Validation rapide OK: YAML coh\xE9rent avec les variables d\xE9clar\xE9es.</div>';
+      };
+      document.getElementById("add-tvar")?.addEventListener("click", () => addVarRow({}));
+      document.getElementById("tpl-vars-help")?.addEventListener("click", () => bag.openTemplateVariablesHelpModal());
+      document.getElementById("preview-tpl")?.addEventListener("click", () => {
+        const rendered = renderTemplatePreview(readCompose(), readVariables());
+        bag.closeAppModal?.();
+        const host = bag.modalHost();
+        host.innerHTML = `
+        <div class="modal-backdrop">
+          <div class="modal modal-form modal-form-wide" role="dialog" aria-modal="true">
+            <div class="modal-head">
+              <div>
+                <h3>Aper\xE7u rendu du template</h3>
+                <div class="modal-sub">Simulation avec built-ins et valeurs par d\xE9faut</div>
+              </div>
+              <button type="button" class="icon-btn" data-close-modal title="Fermer" aria-label="Fermer">\u2715</button>
+            </div>
+            <pre class="compose-preview cm-s-wharf">${bag.esc(rendered)}</pre>
+            <div class="actions-bar">
+              <button type="button" class="btn" data-close-modal>Fermer</button>
+            </div>
+          </div>
+        </div>`;
+        bag.bindAppModalChrome();
+      });
+      document.getElementById("detect-tvar")?.addEventListener("click", () => {
+        const text = readCompose();
+        const re = /\[\[([A-Za-z0-9_:-]+)\]\]/g;
+        const found = /* @__PURE__ */ new Set();
+        let m;
+        while (m = re.exec(text)) {
+          const base = m[1].split(":")[0].toLowerCase();
+          if (RESERVED_KEYS.has(base.toUpperCase())) continue;
+          const key = m[1].toUpperCase();
+          if (/^[A-Z][A-Z0-9_]*$/.test(key)) found.add(key);
+        }
+        const existingKeys = /* @__PURE__ */ new Set();
+        list?.querySelectorAll(".tvar-key").forEach((inp) => {
+          const k = inp.value.trim().toUpperCase();
+          if (k) existingKeys.add(k);
+        });
+        found.forEach((key) => {
+          if (existingKeys.has(key)) return;
+          const port = isPortKey(key);
+          addVarRow({
+            Key: key,
+            Label: port ? "Port h\xF4te" : key,
+            Type: port ? "number" : "string",
+            Required: true,
+            Default: port ? "0" : "",
+            Help: port ? "0 = auto Docker, fig\xE9 apr\xE8s d\xE9ploiement" : ""
+          });
+        });
+        refreshValidation();
+      });
+      document.getElementById("tpl-duplicate")?.addEventListener("click", async () => {
+        if (!existing?.Id) return;
+        const created = await bag.Api.duplicateTemplate(existing.Id);
+        bag.state.templateReturnToListOnSave = String(created.Id || "");
+        location.hash = `#templates/${created.Id}/edit`;
+      });
+      document.getElementById("tpl-cancel").onclick = () => {
+        if (returnToListAfterSave) bag.state.templateReturnToListOnSave = "";
+        location.hash = isEdit ? `#templates/${existing.Id}` : "#templates";
+      };
+      list?.addEventListener("input", refreshValidation);
+      list?.addEventListener("change", refreshValidation);
+      ta?.addEventListener("input", refreshValidation);
+      refreshValidation();
+      bag.onBusyClick(document.getElementById("tpl-save"), async () => {
+        const errBox = document.getElementById("tpl-err");
+        errBox.innerHTML = "";
+        const Title = titleEl.value.trim();
+        const Slug = slugEl.value.trim().toLowerCase();
+        const Description = document.getElementById("tpl-desc").value.trim();
+        const ComposeYaml = readCompose();
+        const IsPublic = !!document.getElementById("tpl-public")?.checked;
+        if (Title.length < 3) {
+          errBox.innerHTML = `<div class="error-box">Titre requis (3\u201380 caract\xE8res).</div>`;
+          return;
+        }
+        if (!SLUG_RE.test(Slug)) {
+          errBox.innerHTML = `<div class="error-box">Slug invalide (3\u201364, a-z 0-9 _ -).</div>`;
+          return;
+        }
+        if (Description.length < 20) {
+          errBox.innerHTML = `<div class="error-box">Description trop courte (min. 20 caract\xE8res) \u2014 documentez le template.</div>`;
+          return;
+        }
+        if (!ComposeYaml.trim()) {
+          errBox.innerHTML = `<div class="error-box">Compose requis.</div>`;
+          return;
+        }
+        const validationMessages = analyzeTemplateDraft(ComposeYaml, readVariables());
+        const hardErrors = validationMessages.filter((m) => m.level === "error");
+        if (hardErrors.length) {
+          errBox.innerHTML = hardErrors.map((m) => `<div class="error-box">${bag.esc(m.text)}</div>`).join("");
+          return;
+        }
+        const Variables = [];
+        let varErr = "";
+        list?.querySelectorAll(".tvar-card").forEach((row) => {
+          const Key = row.querySelector(".tvar-key")?.value?.trim().toUpperCase() || "";
+          if (!Key) return;
+          if (!/^[A-Z][A-Z0-9_]*$/.test(Key)) {
+            varErr = `Cl\xE9 invalide : ${Key}`;
+            return;
+          }
+          let Label = row.querySelector(".tvar-label")?.value?.trim() || Key;
+          let Type = row.querySelector(".tvar-type")?.value || "string";
+          let Default = row.querySelector(".tvar-default")?.value ?? "";
+          let Help = "";
+          if (isPortKey(Key, Label)) {
+            if (Default === "") Default = "0";
+            if (Type === "string") Type = "number";
+            if (!Help) Help = "0 = auto Docker, fig\xE9 apr\xE8s d\xE9ploiement";
+            if (Label === Key) Label = "Port h\xF4te";
+          }
+          Variables.push({
+            Key,
+            Label,
+            Type,
+            Required: !!row.querySelector(".tvar-req")?.checked,
+            Default,
+            Help
+          });
+        });
+        if (varErr) {
+          errBox.innerHTML = `<div class="error-box">${bag.esc(varErr)}</div>`;
+          return;
+        }
+        try {
+          const payload = { Title, Slug, Description, ComposeYaml, Variables, IsPublic };
+          if (isEdit) {
+            await bag.Api.updateTemplate(existing.Id, payload);
+            if (returnToListAfterSave) {
+              bag.state.templateReturnToListOnSave = "";
+              location.hash = "#templates";
+            } else {
+              location.hash = `#templates/${existing.Id}`;
+            }
+          } else {
+            const created = await bag.Api.createTemplate(payload);
+            location.hash = `#templates/${created.Id}`;
+          }
+        } catch (err) {
+          errBox.innerHTML = `<div class="error-box">${bag.esc(err.message)}</div>`;
+        }
+      }, { minMs: 300, disableSiblings: false });
+    };
+    bag.openDeployTemplate = async function openDeployTemplate(id) {
+      let t;
+      try {
+        t = await bag.Api.template(id);
+      } catch (err) {
+        alert(err.message || String(err));
+        if (String(location.hash || "").includes("/deploy")) location.hash = "#templates";
+        return;
+      }
+      if (bag.Api.isAllEndpoints?.() || !bag.Api.getEndpointId?.()) {
+        alert("Choisissez un n\u0153ud pour d\xE9ployer");
+        if (String(location.hash || "").includes("/deploy")) location.hash = `#templates/${id}`;
+        return;
+      }
+      bag.closeAppModal?.();
+      if (location.hash === `#templates/${id}/deploy`) {
+        history.replaceState(null, "", `#templates/${id}`);
+        bag.state.route = `templates/${id}`;
+      }
+      const host = bag.modalHost();
+      const fields = (t.Variables || []).map((v) => {
+        const inputType = v.Type === "password" ? "password" : v.Type === "number" ? "number" : "text";
+        const isArea = v.Type === "text";
+        const req = v.Required ? ' <span class="req">*</span>' : "";
+        const isPort = /PORT/i.test(v.Key || "") || /port/i.test(v.Label || "");
+        const defVal = isPort ? "0" : v.Default !== void 0 && v.Default !== null && v.Default !== "" ? v.Default : "";
+        const field = isArea ? `<textarea id="dv-${bag.esc(v.Key)}" rows="2">${bag.esc(defVal)}</textarea>` : `<input id="dv-${bag.esc(v.Key)}" type="${inputType}" value="${bag.esc(defVal)}" autocomplete="off"${isPort ? ' min="0"' : ""}>`;
+        const portHint = isPort ? '<p class="field-hint muted"><code>0</code> = Docker choisit un port libre, puis le fige dans la stack d\xE9ploy\xE9e.</p>' : "";
+        return `<div class="form-group">
+        <label class="field-label">${bag.esc(v.Label || v.Key)}${req}</label>
+        ${field}
+        ${v.Help ? `<p class="field-hint muted">${bag.esc(v.Help)}</p>` : portHint}
+      </div>`;
+      }).join("");
+      host.innerHTML = `
+      <div class="modal-backdrop">
+        <div class="modal modal-form" role="dialog" aria-modal="true">
+          <div class="modal-head">
+            <div>
+              <h3>D\xE9ployer \xAB ${bag.esc(t.Title)} \xBB</h3>
+              <div class="modal-sub">par @${bag.esc(t.OwnerUsername)} \xB7 n\u0153ud ${bag.esc(bag.endpointLabel?.(bag.Api.getEndpointId()) || bag.Api.getEndpointId())}</div>
+            </div>
+            <button type="button" class="icon-btn" data-close-modal title="Fermer">\u2715</button>
+          </div>
+          <div id="deploy-err"></div>
+          <p class="muted" style="margin:0 0 12px;font-size:13px">${bag.esc(String(t.Description || "").slice(0, 200))}</p>
+          <div class="form-group">
+            <label class="field-label">Nom de la stack</label>
+            <input id="dv-stack-name" class="mono" placeholder="auto : ${bag.esc(t.Slug)}-N" autocomplete="off">
+            <p class="field-hint muted">Laisser vide pour ${bag.esc(t.Slug)}-[[inc]]</p>
+          </div>
+          ${fields || '<p class="muted">Aucune variable \xE0 saisir.</p>'}
+          <div class="form-group">
+            <label class="field-inline" style="gap:8px;cursor:pointer">
+              <input type="checkbox" id="dv-pull">
+              <span>Pull des images au d\xE9ploiement</span>
+            </label>
+          </div>
+          <div class="actions-bar">
+            <button type="button" class="btn btn-primary" id="dv-go">D\xE9ployer</button>
+            <button type="button" class="btn" data-close-modal>Annuler</button>
+          </div>
+        </div>
+      </div>`;
+      bag.bindAppModalChrome();
+      bag.onBusyClick(document.getElementById("dv-go"), async () => {
+        const errBox = document.getElementById("deploy-err");
+        errBox.innerHTML = "";
+        const Values = {};
+        for (const v of t.Variables || []) {
+          const el = document.getElementById(`dv-${v.Key}`);
+          const val = el?.value ?? "";
+          if (v.Required && !String(val).trim()) {
+            errBox.innerHTML = `<div class="error-box">Champ requis : ${bag.esc(v.Label || v.Key)}</div>`;
+            return;
+          }
+          Values[v.Key] = val;
+        }
+        const Name = document.getElementById("dv-stack-name")?.value?.trim() || "";
+        const PullImages = !!document.getElementById("dv-pull")?.checked;
+        try {
+          const res = await bag.Api.deployTemplate(t.Id, {
+            Name: Name || void 0,
+            EndpointId: bag.Api.getEndpointId(),
+            Values,
+            PullImages
+          });
+          bag.closeAppModal();
+          const sid = res?.Stack?.Id;
+          location.hash = sid ? `#stacks/${sid}` : "#stacks";
+        } catch (err) {
+          errBox.innerHTML = `<div class="error-box">${bag.esc(err.message)}</div>`;
+        }
+      }, { minMs: 400, disableSiblings: false });
+    };
+    bag.openSaveStackAsTemplate = async function openSaveStackAsTemplate(stack, composeContent) {
+      const env = Array.isArray(stack?.Env) ? stack.Env : [];
+      const suggestedVars = env.map((e) => {
+        const key = String(e.name || e.Name || "").toUpperCase();
+        if (!key || !/^[A-Z][A-Z0-9_]*$/.test(key)) return null;
+        const port = isPortKey(key);
+        return {
+          Key: key,
+          Label: port ? "Port h\xF4te" : key,
+          Type: port ? "number" : /PASS|SECRET|TOKEN|KEY/i.test(key) ? "password" : "string",
+          Required: true,
+          Default: port ? "0" : "",
+          Help: port ? "0 = auto Docker, fig\xE9 apr\xE8s d\xE9ploiement" : ""
+        };
+      }).filter(Boolean);
+      const slugBase = String(stack?.Name || "stack").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 50);
+      await bag.showTemplateEditor({
+        Title: `Template ${stack?.Name || ""}`.trim(),
+        Slug: `${slugBase}-tpl`,
+        Description: `Template cr\xE9\xE9 depuis la stack \xAB ${stack?.Name || ""} \xBB. Compl\xE9tez cette description (min. 20 caract\xE8res) avant d\u2019enregistrer.`,
+        ComposeYaml: composeContent || "",
+        Variables: suggestedVars,
+        IsPublic: false
+      });
+    };
+  }
+
+  // public/assets/js/src/views/registries.js
+  function install12() {
     bag.registryHost = function registryHost(reg) {
       return String(reg?.URL || "").replace(/^https?:\/\//i, "").replace(/\/$/, "");
     };
@@ -9178,7 +10446,7 @@ ${title}`;
   }
 
   // public/assets/js/src/views/nodes.js
-  function install12() {
+  function install13() {
     bag.nodeStatusLabel = function nodeStatusLabel(nodeOrStatus, disabled) {
       if (nodeOrStatus && typeof nodeOrStatus === "object") {
         disabled = !!nodeOrStatus.Disabled;
@@ -9701,7 +10969,45 @@ ${title}`;
   }
 
   // public/assets/js/src/views/settings.js
-  function install13() {
+  function install14() {
+    bag.openBackupHelpModal = function openBackupHelpModal() {
+      bag.closeAppModal?.();
+      const host = bag.modalHost();
+      host.innerHTML = `
+      <div class="modal-backdrop">
+        <div class="modal modal-form modal-form-wide" role="dialog" aria-modal="true">
+          <div class="modal-head">
+            <div>
+              <h3>Aide backup / restore</h3>
+              <div class="modal-sub">Ce qui est sauvegard\xE9, ce qui ne l\u2019est pas, et comment repartir</div>
+            </div>
+            <button type="button" class="icon-btn" data-close-modal title="Fermer" aria-label="Fermer">\u2715</button>
+          </div>
+          <div class="table-wrap" style="margin-bottom:1rem">
+            <table class="data">
+              <thead><tr><th>Inclus</th><th>Non inclus</th></tr></thead>
+              <tbody>
+                <tr>
+                  <td>SQLite, utilisateurs, \xE9quipes, ACL, stacks, templates, registres, audit, m\xE9triques, settings, Compose, Dockerfiles, secret JWT</td>
+                  <td>Volumes Docker r\xE9els sur les h\xF4tes, images Docker, filesystem complet des conteneurs</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="section-title">Usage conseill\xE9</div>
+          <ol style="margin:0 0 12px;padding-left:1.2em">
+            <li>T\xE9l\xE9charger r\xE9guli\xE8rement le backup ZIP complet.</li>
+            <li>Le conserver hors du serveur WharfMaster.</li>
+            <li>V\xE9rifier son int\xE9grit\xE9 avant un vrai besoin de reprise.</li>
+            <li>Suivre le guide de restauration fourni dans l\u2019archive.</li>
+          </ol>
+          <div class="actions-bar">
+            <button type="button" class="btn" data-close-modal>Fermer</button>
+          </div>
+        </div>
+      </div>`;
+      bag.bindAppModalChrome();
+    };
     bag.viewSettings = async function viewSettings() {
       await bag.loadPublicUrl();
       let settings = {};
@@ -9790,8 +11096,22 @@ ${title}`;
         <div class="actions-bar" style="gap:8px;flex-wrap:wrap">
           <button type="button" class="btn btn-primary" id="backup-full">T\xE9l\xE9charger le backup complet</button>
           <button type="button" class="btn" id="backup-sqlite" title="Base seule">SQLite uniquement</button>
+          <button type="button" class="btn btn-sm" id="backup-help">Aide</button>
+        </div>
+        <div class="form-group" style="margin-top:14px">
+          <label class="field-label">Analyser un backup avant restauration</label>
+          <div class="file-pick-row">
+            <button type="button" class="btn" id="backup-import-trigger">Choisir une archive ZIP</button>
+            <span class="muted mono" id="backup-import-name">Aucun fichier choisi</span>
+          </div>
+          <input id="backup-import-file" type="file" accept=".zip,application/zip" hidden>
+          <p class="field-hint muted">Contr\xF4le la structure ZIP, le manifeste et les fichiers attendus sans rien restaurer automatiquement.</p>
+          <div class="actions-bar" style="margin-top:10px">
+            <button type="button" class="btn" id="backup-inspect">Analyser l\u2019archive</button>
+          </div>
         </div>
         <p class="muted" id="backup-status" style="margin:10px 0 0;font-size:12px"></p>
+        <div id="backup-inspect-result" style="margin-top:14px"></div>
       </div>` : ""}
     `);
       bag.onBusyClick(document.getElementById("save-settings"), async () => {
@@ -9832,6 +11152,13 @@ ${title}`;
         }
       }, { disableSiblings: false, minMs: 250 });
       const backupStatus = document.getElementById("backup-status");
+      const backupFileInput = document.getElementById("backup-import-file");
+      const backupFileName = document.getElementById("backup-import-name");
+      document.getElementById("backup-import-trigger")?.addEventListener("click", () => backupFileInput?.click());
+      backupFileInput?.addEventListener("change", () => {
+        const f = backupFileInput.files?.[0];
+        if (backupFileName) backupFileName.textContent = f ? f.name : "Aucun fichier choisi";
+      });
       const runBackup = async (format) => {
         const errBox = document.getElementById("settings-err");
         if (errBox) errBox.innerHTML = "";
@@ -9848,8 +11175,52 @@ ${title}`;
       };
       const fullBtn = document.getElementById("backup-full");
       const sqliteBtn = document.getElementById("backup-sqlite");
+      const inspectBtn = document.getElementById("backup-inspect");
+      document.getElementById("backup-help")?.addEventListener("click", () => bag.openBackupHelpModal());
       if (fullBtn) bag.onBusyClick(fullBtn, () => runBackup("zip"), { disableSiblings: false, minMs: 300 });
       if (sqliteBtn) bag.onBusyClick(sqliteBtn, () => runBackup("sqlite"), { disableSiblings: false, minMs: 300 });
+      if (inspectBtn) bag.onBusyClick(inspectBtn, async () => {
+        const errBox = document.getElementById("settings-err");
+        const out = document.getElementById("backup-inspect-result");
+        const file = backupFileInput?.files?.[0];
+        if (errBox) errBox.innerHTML = "";
+        if (out) out.innerHTML = "";
+        if (!file) {
+          if (errBox) errBox.innerHTML = '<div class="error-box">S\xE9lectionnez une archive ZIP \xE0 analyser.</div>';
+          return;
+        }
+        if (backupStatus) backupStatus.textContent = `Analyse de ${file.name}\u2026`;
+        try {
+          const res = await bag.Api.inspectBackup(file);
+          if (backupStatus) backupStatus.textContent = `Analyse termin\xE9e : ${res.Filename}`;
+          const manifest = res.Manifest || {};
+          const warnings = Array.isArray(res.Warnings) ? res.Warnings : [];
+          const errors = Array.isArray(res.Errors) ? res.Errors : [];
+          const preview = Array.isArray(res.EntriesPreview) ? res.EntriesPreview : [];
+          if (out) {
+            out.innerHTML = `
+            ${res.Ok ? '<div class="info-box">Archive exploitable pour une reprise guid\xE9e.</div>' : '<div class="error-box">Archive incompl\xE8te ou incoh\xE9rente.</div>'}
+            ${errors.map((m) => `<div class="error-box" style="margin-top:8px">${bag.esc(m)}</div>`).join("")}
+            ${warnings.map((m) => `<div class="info-box" style="margin-top:8px">${bag.esc(m)}</div>`).join("")}
+            <div class="panel" style="margin-top:12px">
+              <div class="section-title" style="margin-top:0">Manifest</div>
+              <dl class="kv">
+                <dt>Version app</dt><dd>${bag.esc(manifest.version || manifest.config?.version || "\u2014")}</dd>
+                <dt>Cr\xE9\xE9 le</dt><dd>${bag.esc(manifest.createdAt || "\u2014")}</dd>
+                <dt>Cr\xE9\xE9 par</dt><dd>${bag.esc(manifest.createdBy || "\u2014")}</dd>
+                <dt>Entr\xE9es ZIP</dt><dd>${bag.esc(String(res.EntryCount || 0))}</dd>
+              </dl>
+              <div class="section-title">Checklist restauration</div>
+              <pre class="compose-preview cm-s-wharf" style="white-space:pre-wrap">${bag.esc(res.RestoreGuide || "")}</pre>
+              <div class="section-title">Aper\xE7u archive</div>
+              <pre class="compose-preview cm-s-wharf" style="white-space:pre-wrap">${bag.esc(preview.join("\n"))}</pre>
+            </div>`;
+          }
+        } catch (err) {
+          if (backupStatus) backupStatus.textContent = "";
+          if (errBox) errBox.innerHTML = `<div class="error-box">${bag.esc(err.message || "Analyse impossible")}</div>`;
+        }
+      }, { disableSiblings: false, minMs: 300 });
     };
     bag.viewSettingsAuth = async function viewSettingsAuth() {
       if (Number(bag.state.user?.Role) !== 1) {
@@ -9966,7 +11337,7 @@ ${title}`;
   }
 
   // public/assets/js/src/views/tests.js
-  function install14() {
+  function install15() {
     const SPA_HANDLERS = [
       "viewDashboard",
       "viewContainers",
@@ -11453,21 +12824,21 @@ ${title}`;
   }
 
   // public/assets/js/src/views/diagnostics.js
-  function install15() {
+  function install16() {
     if (typeof bag.viewTests === "function") {
       bag.viewDiagnostics = bag.viewTests;
     }
   }
 
   // public/assets/js/src/views/diagnostics-api.js
-  function install16() {
+  function install17() {
     if (typeof bag.viewTests === "function") {
       bag.viewDiagnosticsApi = bag.viewTests;
     }
   }
 
   // public/assets/js/src/views/docs.js
-  function install17() {
+  function install18() {
     bag.renderMarkdown = function renderMarkdown(src) {
       const lines = String(src || "").replace(/\r\n/g, "\n").split("\n");
       const html = [];
@@ -11636,7 +13007,7 @@ ${title}`;
   }
 
   // public/assets/js/src/views/activity.js
-  function install18() {
+  function install19() {
     bag.viewActivity = async function viewActivity() {
       const actionFilter = bag.state.filters.activityAction || "";
       let data;
@@ -11714,7 +13085,7 @@ ${title}`;
   }
 
   // public/assets/js/src/views/users.js
-  function install19() {
+  function install20() {
     bag.viewUsers = async function viewUsers() {
       const users = await bag.Api.users();
       const list = users || [];
@@ -11881,7 +13252,7 @@ ${title}`;
   }
 
   // public/assets/js/src/views/profile.js
-  function install20() {
+  function install21() {
     bag.viewProfile = async function viewProfile() {
       const me = bag.state.user || {};
       const userId = Number(me.Id);
@@ -12099,7 +13470,7 @@ ${title}`;
   }
 
   // public/assets/js/src/views/teams.js
-  function install21() {
+  function install22() {
     bag.viewTeams = async function viewTeams() {
       const [teamsRes, users] = await Promise.all([
         bag.Api.teams(true),
@@ -12357,6 +13728,7 @@ ${title}`;
   install19();
   install20();
   install21();
+  install22();
   window.addEventListener("hashchange", () => bag.route());
   bag.boot();
 })();

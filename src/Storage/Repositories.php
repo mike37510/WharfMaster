@@ -533,12 +533,13 @@ final class Repositories
         string $entryPoint,
         array $env,
         string $createdBy,
+        bool $fromAppTemplate = false,
     ): array {
         $now = time();
         $stmt = $this->pdo->prepare(
             'INSERT INTO stacks
-            (name, type, endpoint_id, swarm_id, entry_point, env_json, status, project_path, creation_date, created_by)
-            VALUES (?, 2, ?, \'\', ?, ?, 1, ?, ?, ?)'
+            (name, type, endpoint_id, swarm_id, entry_point, env_json, status, project_path, creation_date, created_by, from_app_template)
+            VALUES (?, 2, ?, \'\', ?, ?, 1, ?, ?, ?, ?)'
         );
         $stmt->execute([
             $name,
@@ -548,6 +549,7 @@ final class Repositories
             $projectPath,
             $now,
             $createdBy,
+            $fromAppTemplate ? 1 : 0,
         ]);
         return $this->getStack((int) $this->pdo->lastInsertId()) ?? [];
     }
@@ -1687,5 +1689,455 @@ final class Repositories
     {
         $stmt = $this->pdo->prepare('DELETE FROM resource_shares WHERE id = ?');
         $stmt->execute([$id]);
+    }
+
+    public const DOCKER_OWNER_TYPES = ['container', 'volume', 'network', 'image'];
+
+    public function claimDockerResource(
+        int $endpointId,
+        string $type,
+        string $key,
+        int $userId,
+        string $username = '',
+    ): void {
+        $key = $this->normalizeDockerOwnerKey($type, $key);
+        if ($endpointId < 1 || $userId < 1 || $key === '' || !in_array($type, self::DOCKER_OWNER_TYPES, true)) {
+            return;
+        }
+        $stmt = $this->pdo->prepare(
+            "INSERT INTO docker_resource_owners
+             (endpoint_id, resource_type, resource_key, user_id, username, created_at)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(endpoint_id, resource_type, resource_key)
+             DO UPDATE SET user_id = excluded.user_id, username = excluded.username"
+        );
+        $stmt->execute([$endpointId, $type, $key, $userId, $username, time()]);
+    }
+
+    public function releaseDockerResource(int $endpointId, string $type, string $key): void
+    {
+        $key = $this->normalizeDockerOwnerKey($type, $key);
+        if ($endpointId < 1 || $key === '' || !in_array($type, self::DOCKER_OWNER_TYPES, true)) {
+            return;
+        }
+        $stmt = $this->pdo->prepare(
+            'DELETE FROM docker_resource_owners
+             WHERE endpoint_id = ? AND resource_type = ? AND resource_key = ?'
+        );
+        $stmt->execute([$endpointId, $type, $key]);
+    }
+
+    public function userOwnsDockerResource(int $userId, int $endpointId, string $type, string $key): bool
+    {
+        $key = $this->normalizeDockerOwnerKey($type, $key);
+        if ($userId < 1 || $endpointId < 1 || $key === '' || !in_array($type, self::DOCKER_OWNER_TYPES, true)) {
+            return false;
+        }
+        $stmt = $this->pdo->prepare(
+            'SELECT 1 FROM docker_resource_owners
+             WHERE user_id = ? AND endpoint_id = ? AND resource_type = ? AND resource_key = ?
+             LIMIT 1'
+        );
+        $stmt->execute([$userId, $endpointId, $type, $key]);
+        return (bool) $stmt->fetchColumn();
+    }
+
+    /** @return list<string> */
+    public function listOwnedDockerKeys(int $userId, string $type, ?int $endpointId = null): array
+    {
+        if ($userId < 1 || !in_array($type, self::DOCKER_OWNER_TYPES, true)) {
+            return [];
+        }
+        if ($endpointId !== null) {
+            $stmt = $this->pdo->prepare(
+                'SELECT resource_key FROM docker_resource_owners
+                 WHERE user_id = ? AND resource_type = ? AND endpoint_id = ?'
+            );
+            $stmt->execute([$userId, $type, $endpointId]);
+        } else {
+            $stmt = $this->pdo->prepare(
+                'SELECT resource_key FROM docker_resource_owners
+                 WHERE user_id = ? AND resource_type = ?'
+            );
+            $stmt->execute([$userId, $type]);
+        }
+        return array_values(array_filter(array_map('strval', $stmt->fetchAll(PDO::FETCH_COLUMN) ?: [])));
+    }
+
+    private function normalizeDockerOwnerKey(string $type, string $key): string
+    {
+        $key = trim($key);
+        if ($type === 'container' || $type === 'network' || $type === 'volume') {
+            $key = ltrim($key, '/');
+        }
+        return $key;
+    }
+
+    // --- Templates ---
+
+    /** @return array<string, mixed>|null */
+    public function getTemplate(int $id): ?array
+    {
+        $stmt = $this->pdo->prepare('SELECT * FROM templates WHERE id = ?');
+        $stmt->execute([$id]);
+        $row = $stmt->fetch();
+        return $row ?: null;
+    }
+
+    /** @return array<string, mixed>|null */
+    public function getTemplateBySlug(string $slug): ?array
+    {
+        $stmt = $this->pdo->prepare('SELECT * FROM templates WHERE slug = ?');
+        $stmt->execute([$slug]);
+        $row = $stmt->fetch();
+        return $row ?: null;
+    }
+
+    /**
+     * Templates visible to a user: owned, public, or shared (user/team).
+     * @param list<int> $teamIds
+     * @return list<array<string, mixed>>
+     */
+    public function listTemplatesForUser(int $userId, array $teamIds, bool $isAdmin, ?string $filter = null): array
+    {
+        $filter = $filter !== null ? strtolower(trim($filter)) : null;
+        $teamIds = array_values(array_filter(array_map('intval', $teamIds), static fn (int $id): bool => $id > 0));
+
+        if ($filter === 'mine') {
+            $stmt = $this->pdo->prepare('SELECT * FROM templates WHERE owner_id = ? ORDER BY title COLLATE NOCASE ASC');
+            $stmt->execute([$userId]);
+            return $stmt->fetchAll() ?: [];
+        }
+        if ($filter === 'public') {
+            return $this->pdo->query(
+                'SELECT * FROM templates WHERE is_public = 1 ORDER BY title COLLATE NOCASE ASC'
+            )->fetchAll() ?: [];
+        }
+        if ($isAdmin && ($filter === null || $filter === '' || $filter === 'all')) {
+            return $this->pdo->query('SELECT * FROM templates ORDER BY title COLLATE NOCASE ASC')->fetchAll() ?: [];
+        }
+
+        $teamExists = '0';
+        $teamParams = [];
+        if ($teamIds !== []) {
+            $placeholders = implode(',', array_fill(0, count($teamIds), '?'));
+            $teamExists = "EXISTS (
+                SELECT 1 FROM template_shares ts
+                WHERE ts.template_id = t.id AND ts.grantee_type = 'team' AND ts.grantee_id IN ($placeholders)
+            )";
+            $teamParams = $teamIds;
+        }
+
+        if ($filter === 'shared') {
+            $sql = "SELECT t.* FROM templates t
+                    WHERE t.owner_id != ?
+                      AND (
+                        EXISTS (
+                          SELECT 1 FROM template_shares ts
+                          WHERE ts.template_id = t.id AND ts.grantee_type = 'user' AND ts.grantee_id = ?
+                        ) OR $teamExists
+                      )
+                    ORDER BY t.title COLLATE NOCASE ASC";
+            $stmt = $this->pdo->prepare($sql);
+            $stmt->execute([$userId, $userId, ...$teamParams]);
+            return $stmt->fetchAll() ?: [];
+        }
+
+        $sql = "SELECT t.* FROM templates t
+                WHERE t.owner_id = ?
+                   OR t.is_public = 1
+                   OR EXISTS (
+                        SELECT 1 FROM template_shares ts
+                        WHERE ts.template_id = t.id AND ts.grantee_type = 'user' AND ts.grantee_id = ?
+                   )
+                   OR $teamExists
+                ORDER BY t.title COLLATE NOCASE ASC";
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute([$userId, $userId, ...$teamParams]);
+        return $stmt->fetchAll() ?: [];
+    }
+
+    public function userCanAccessTemplate(array $row, int $userId, array $teamIds, bool $isAdmin): bool
+    {
+        if ($isAdmin) {
+            return true;
+        }
+        if ((int) ($row['owner_id'] ?? 0) === $userId) {
+            return true;
+        }
+        if (!empty($row['is_public'])) {
+            return true;
+        }
+        return $this->userHasTemplateShare((int) ($row['id'] ?? 0), $userId, $teamIds);
+    }
+
+    public function userHasTemplateShare(int $templateId, int $userId, array $teamIds): bool
+    {
+        if ($templateId < 1 || $userId < 1) {
+            return false;
+        }
+        $stmt = $this->pdo->prepare(
+            "SELECT 1 FROM template_shares
+             WHERE template_id = ? AND grantee_type = 'user' AND grantee_id = ? LIMIT 1"
+        );
+        $stmt->execute([$templateId, $userId]);
+        if ($stmt->fetchColumn()) {
+            return true;
+        }
+        $teamIds = array_values(array_filter(array_map('intval', $teamIds), static fn (int $id): bool => $id > 0));
+        if ($teamIds === []) {
+            return false;
+        }
+        $placeholders = implode(',', array_fill(0, count($teamIds), '?'));
+        $stmt = $this->pdo->prepare(
+            "SELECT 1 FROM template_shares
+             WHERE template_id = ? AND grantee_type = 'team' AND grantee_id IN ($placeholders) LIMIT 1"
+        );
+        $stmt->execute([$templateId, ...$teamIds]);
+        return (bool) $stmt->fetchColumn();
+    }
+
+    /**
+     * @param list<array<string, mixed>> $variables
+     * @return array<string, mixed>
+     */
+    public function createTemplate(
+        string $slug,
+        string $title,
+        string $description,
+        string $composeYaml,
+        array $variables,
+        int $ownerId,
+        string $ownerUsername,
+        bool $isPublic,
+        ?int $actorUserId = null,
+        string $actorUsername = '',
+        string $note = 'Création initiale',
+    ): array {
+        $now = time();
+        $stmt = $this->pdo->prepare(
+            'INSERT INTO templates
+             (slug, title, description, compose_yaml, variables_json, owner_id, owner_username, is_public, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        );
+        $stmt->execute([
+            $slug,
+            $title,
+            $description,
+            $composeYaml,
+            json_encode(array_values($variables), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?: '[]',
+            $ownerId,
+            $ownerUsername,
+            $isPublic ? 1 : 0,
+            $now,
+            $now,
+        ]);
+        $id = (int) $this->pdo->lastInsertId();
+        $this->snapshotTemplateVersion($id, $actorUserId ?? $ownerId, $actorUsername !== '' ? $actorUsername : $ownerUsername, $note);
+        return $this->getTemplate($id) ?? [];
+    }
+
+    /**
+     * @param list<array<string, mixed>> $variables
+     * @return array<string, mixed>|null
+     */
+    public function updateTemplate(
+        int $id,
+        string $slug,
+        string $title,
+        string $description,
+        string $composeYaml,
+        array $variables,
+        bool $isPublic,
+        ?int $actorUserId = null,
+        string $actorUsername = '',
+        string $note = 'Mise à jour',
+    ): ?array {
+        $stmt = $this->pdo->prepare(
+            'UPDATE templates SET slug = ?, title = ?, description = ?, compose_yaml = ?, variables_json = ?,
+             is_public = ?, updated_at = ? WHERE id = ?'
+        );
+        $stmt->execute([
+            $slug,
+            $title,
+            $description,
+            $composeYaml,
+            json_encode(array_values($variables), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?: '[]',
+            $isPublic ? 1 : 0,
+            time(),
+            $id,
+        ]);
+        $row = $this->getTemplate($id);
+        if ($row) {
+            $this->snapshotTemplateVersion(
+                $id,
+                $actorUserId ?? (int) ($row['owner_id'] ?? 0),
+                $actorUsername !== '' ? $actorUsername : (string) ($row['owner_username'] ?? ''),
+                $note
+            );
+        }
+        return $row;
+    }
+
+    public function deleteTemplate(int $id): void
+    {
+        $stmt = $this->pdo->prepare('DELETE FROM templates WHERE id = ?');
+        $stmt->execute([$id]);
+    }
+
+    public function countTemplateVersions(int $templateId): int
+    {
+        $stmt = $this->pdo->prepare('SELECT COUNT(*) FROM template_versions WHERE template_id = ?');
+        $stmt->execute([$templateId]);
+        return (int) $stmt->fetchColumn();
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function listTemplateVersions(int $templateId): array
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT * FROM template_versions WHERE template_id = ? ORDER BY version_no DESC, id DESC'
+        );
+        $stmt->execute([$templateId]);
+        return $stmt->fetchAll() ?: [];
+    }
+
+    /** @return array<string, mixed>|null */
+    public function getTemplateVersion(int $templateId, int $versionId): ?array
+    {
+        $stmt = $this->pdo->prepare('SELECT * FROM template_versions WHERE template_id = ? AND id = ?');
+        $stmt->execute([$templateId, $versionId]);
+        $row = $stmt->fetch();
+        return $row ?: null;
+    }
+
+    public function snapshotTemplateVersion(
+        int $templateId,
+        ?int $actorUserId = null,
+        string $actorUsername = '',
+        string $note = ''
+    ): ?array {
+        $row = $this->getTemplate($templateId);
+        if (!$row) {
+            return null;
+        }
+        $stmt = $this->pdo->prepare('SELECT COALESCE(MAX(version_no), 0) FROM template_versions WHERE template_id = ?');
+        $stmt->execute([$templateId]);
+        $next = (int) $stmt->fetchColumn() + 1;
+        $ins = $this->pdo->prepare(
+            'INSERT INTO template_versions
+            (template_id, version_no, slug, title, description, compose_yaml, variables_json, created_by_user_id, created_by_username, note, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        );
+        $ins->execute([
+            $templateId,
+            $next,
+            (string) ($row['slug'] ?? ''),
+            (string) ($row['title'] ?? ''),
+            (string) ($row['description'] ?? ''),
+            (string) ($row['compose_yaml'] ?? ''),
+            (string) ($row['variables_json'] ?? '[]'),
+            $actorUserId,
+            $actorUsername,
+            $note,
+            time(),
+        ]);
+        return $this->getTemplateVersion($templateId, (int) $this->pdo->lastInsertId());
+    }
+
+    /** @return list<array<string, mixed>> */
+    public function listTemplateShares(int $templateId): array
+    {
+        $stmt = $this->pdo->prepare(
+            "SELECT ts.*,
+                    CASE
+                      WHEN ts.grantee_type = 'user' THEN u.username
+                      WHEN ts.grantee_type = 'team' THEN tm.name
+                      ELSE ''
+                    END AS grantee_name
+             FROM template_shares ts
+             LEFT JOIN users u ON ts.grantee_type = 'user' AND u.id = ts.grantee_id
+             LEFT JOIN teams tm ON ts.grantee_type = 'team' AND tm.id = ts.grantee_id
+             WHERE ts.template_id = ?
+             ORDER BY ts.id ASC"
+        );
+        $stmt->execute([$templateId]);
+        return $stmt->fetchAll() ?: [];
+    }
+
+    public function getTemplateShare(int $id): ?array
+    {
+        $stmt = $this->pdo->prepare('SELECT * FROM template_shares WHERE id = ?');
+        $stmt->execute([$id]);
+        $row = $stmt->fetch();
+        return $row ?: null;
+    }
+
+    public function createTemplateShare(
+        int $templateId,
+        string $granteeType,
+        int $granteeId,
+        int $createdByUserId,
+    ): array {
+        $granteeType = $granteeType === 'team' ? 'team' : 'user';
+        $now = time();
+        $stmt = $this->pdo->prepare(
+            "INSERT INTO template_shares
+             (template_id, grantee_type, grantee_id, created_by_user_id, created_at)
+             VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(template_id, grantee_type, grantee_id) DO UPDATE SET created_at = excluded.created_at"
+        );
+        $stmt->execute([$templateId, $granteeType, $granteeId, $createdByUserId, $now]);
+        $shares = $this->listTemplateShares($templateId);
+        foreach ($shares as $s) {
+            if ((string) ($s['grantee_type'] ?? '') === $granteeType && (int) ($s['grantee_id'] ?? 0) === $granteeId) {
+                return $s;
+            }
+        }
+        return $shares[0] ?? [
+            'template_id' => $templateId,
+            'grantee_type' => $granteeType,
+            'grantee_id' => $granteeId,
+        ];
+    }
+
+    public function deleteTemplateShare(int $id): void
+    {
+        $stmt = $this->pdo->prepare('DELETE FROM template_shares WHERE id = ?');
+        $stmt->execute([$id]);
+    }
+
+    /** Atomically increment and return the new counter value. */
+    public function nextTemplateCounter(int $templateId, string $namespace = ''): int
+    {
+        $namespace = preg_replace('/[^a-zA-Z0-9_-]/', '', $namespace) ?? '';
+        $this->pdo->beginTransaction();
+        try {
+            $stmt = $this->pdo->prepare(
+                'SELECT value FROM template_counters WHERE template_id = ? AND namespace = ?'
+            );
+            $stmt->execute([$templateId, $namespace]);
+            $current = $stmt->fetchColumn();
+            if ($current === false) {
+                $next = 1;
+                $ins = $this->pdo->prepare(
+                    'INSERT INTO template_counters (template_id, namespace, value) VALUES (?, ?, ?)'
+                );
+                $ins->execute([$templateId, $namespace, $next]);
+            } else {
+                $next = (int) $current + 1;
+                $upd = $this->pdo->prepare(
+                    'UPDATE template_counters SET value = ? WHERE template_id = ? AND namespace = ?'
+                );
+                $upd->execute([$next, $templateId, $namespace]);
+            }
+            $this->pdo->commit();
+            return $next;
+        } catch (\Throwable $e) {
+            if ($this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $e;
+        }
     }
 }

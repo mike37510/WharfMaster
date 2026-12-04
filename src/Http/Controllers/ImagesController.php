@@ -132,7 +132,20 @@ final class ImagesController extends BaseController
             if ($saveAs !== '') {
                 $this->imageBuilder->saveDockerfile($saveAs, $dockerfile);
             }
-            $result = $this->imageBuilder->build($dockerfile, $tag, Ownership::labelsFor($user));
+            $result = $this->imageBuilder->build($dockerfile, $tag);
+            if ($result['success']) {
+                $epId = (int) ($request->query('endpointId') ?? $request->query('EndpointId') ?? 1);
+                if ($epId < 1) {
+                    $epId = 1;
+                }
+                $this->repo->claimDockerResource(
+                    $epId,
+                    'image',
+                    $tag,
+                    Ownership::userId($user),
+                    Ownership::username($user),
+                );
+            }
             $status = $result['success'] ? 200 : 500;
             return Response::json([
                 'Success' => $result['success'],

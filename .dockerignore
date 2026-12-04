@@ -4,6 +4,9 @@
 var/**
 !var/.gitkeep
 data/**
+backups/**
+cursor-migrate/**
+uploads/**
 **/node_modules
 /vendor
 *.sqlite
@@ -11,5 +14,7 @@ data/**
 *.log
 .env
 .env.*
+*.secret
+jwt.secret
 agent-transcripts
 terminals

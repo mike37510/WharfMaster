@@ -62,16 +62,16 @@ export function install() {
     let partial = false;
     if (all) {
       const [aggNet, aggCtr] = await Promise.all([
-        bag.dockerAll('/networks'),
-        bag.dockerAll('/containers/json?all=true'),
+        bag.dockerAll('/networks?scope=mine'),
+        bag.dockerAll('/containers/json?all=true&scope=mine'),
       ]);
       list = aggNet.items;
       containers = aggCtr.items;
       partial = aggNet.failed > 0 || aggCtr.failed > 0;
     } else {
       const [nets, ctrs] = await Promise.all([
-        bag.Api.docker('/networks'),
-        bag.Api.docker('/containers/json?all=true'),
+        bag.Api.docker('/networks?scope=mine'),
+        bag.Api.docker('/containers/json?all=true&scope=mine'),
       ]);
       list = nets || [];
       containers = ctrs || [];

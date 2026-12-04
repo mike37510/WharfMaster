@@ -17,6 +17,7 @@ use App\Http\Controllers\SharesController;
 use App\Http\Controllers\StacksController;
 use App\Http\Controllers\SystemController;
 use App\Http\Controllers\TeamsController;
+use App\Http\Controllers\TemplatesController;
 use App\Http\Controllers\UsersController;
 use App\Http\Controllers\VolumesController;
 use App\Http\Request;
@@ -99,6 +100,7 @@ final class App
         $images = new ImagesController($ctx);
         $volumes = new VolumesController($ctx);
         $stacks = new StacksController($ctx);
+        $templates = new TemplatesController($ctx);
         $registries = new RegistriesController($ctx);
         $schedules = new SchedulesController($ctx);
         $shares = new SharesController($ctx);
@@ -145,6 +147,7 @@ final class App
         $R->put('/api/settings', fn ($r, $p) => $sys->updateSettings($r, $u($p)));
         $R->get('/api/system/diagnostics', fn ($r, $p) => $sys->diagnostics($u($p)));
         $R->get('/api/backup', fn ($r, $p) => $sys->downloadBackup($r, $u($p)));
+        $R->post('/api/backup/inspect', fn ($r, $p) => $sys->inspectBackup($r, $u($p)));
 
         $R->get('/api/users/directory', fn ($r, $p) => $shares->listDirectory($u($p)));
         $R->get('/api/users', fn ($r, $p) => $users->listUsers($u($p)));
@@ -355,5 +358,18 @@ final class App
         $R->get('/api/stacks/{id}', fn ($r, $p) => $stacks->getStack((int) $p['id'], $u($p)));
         $R->put('/api/stacks/{id}', fn ($r, $p) => $stacks->updateStack((int) $p['id'], $r, $u($p)));
         $R->delete('/api/stacks/{id}', fn ($r, $p) => $stacks->deleteStack((int) $p['id'], $r, $u($p)));
+
+        $R->get('/api/templates', fn ($r, $p) => $templates->listTemplates($r, $u($p)));
+        $R->post('/api/templates', fn ($r, $p) => $templates->createTemplate($r, $u($p)));
+        $R->post('/api/templates/{id}/duplicate', fn ($r, $p) => $templates->duplicateTemplate((int) $p['id'], $r, $u($p)));
+        $R->get('/api/templates/{id}', fn ($r, $p) => $templates->getTemplate((int) $p['id'], $u($p)));
+        $R->put('/api/templates/{id}', fn ($r, $p) => $templates->updateTemplate((int) $p['id'], $r, $u($p)));
+        $R->delete('/api/templates/{id}', fn ($r, $p) => $templates->deleteTemplate((int) $p['id'], $r, $u($p)));
+        $R->post('/api/templates/{id}/deploy', fn ($r, $p) => $templates->deployTemplate((int) $p['id'], $r, $u($p)));
+        $R->get('/api/templates/{id}/versions', fn ($r, $p) => $templates->listVersions((int) $p['id'], $u($p)));
+        $R->post('/api/templates/{id}/versions/{vid}/restore', fn ($r, $p) => $templates->restoreVersion((int) $p['id'], (int) $p['vid'], $r, $u($p)));
+        $R->get('/api/templates/{id}/shares', fn ($r, $p) => $templates->listShares((int) $p['id'], $u($p)));
+        $R->post('/api/templates/{id}/shares', fn ($r, $p) => $templates->createShare((int) $p['id'], $r, $u($p)));
+        $R->delete('/api/templates/{id}/shares/{sid}', fn ($r, $p) => $templates->deleteShare((int) $p['id'], (int) $p['sid'], $r, $u($p)));
     }
 }

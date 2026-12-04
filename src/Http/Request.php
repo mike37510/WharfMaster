@@ -13,6 +13,7 @@ final class Request
         public readonly array $headers,
         public readonly array $query,
         public readonly string $rawBody,
+        public readonly array $files = [],
     ) {
     }
 
@@ -49,7 +50,8 @@ final class Request
 
         $rawBody = file_get_contents('php://input') ?: '';
 
-        return new self($method, $path, $headers, $query, $rawBody);
+        $files = is_array($_FILES ?? null) ? $_FILES : [];
+        return new self($method, $path, $headers, $query, $rawBody, $files);
     }
 
     public function header(string $name, ?string $default = null): ?string
@@ -74,5 +76,12 @@ final class Request
     public function query(string $key, ?string $default = null): ?string
     {
         return isset($this->query[$key]) ? (string) $this->query[$key] : $default;
+    }
+
+    /** @return array<string, mixed>|null */
+    public function file(string $key): ?array
+    {
+        $file = $this->files[$key] ?? null;
+        return is_array($file) ? $file : null;
     }
 }

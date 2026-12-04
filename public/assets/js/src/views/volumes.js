@@ -158,8 +158,8 @@ export function install() {
     let partial = false;
     if (all) {
       const [aggVol, aggCtr] = await Promise.all([
-        bag.dockerAll('/volumes', { pick: (d) => d?.Volumes || [] }),
-        bag.dockerAll('/containers/json?all=true'),
+        bag.dockerAll('/volumes?scope=mine', { pick: (d) => d?.Volumes || [] }),
+        bag.dockerAll('/containers/json?all=true&scope=mine'),
       ]);
       // Découverte auto des binds = admin uniquement
       volumes = isAdmin
@@ -169,8 +169,8 @@ export function install() {
       partial = aggVol.failed > 0 || aggCtr.failed > 0;
     } else {
       const [data, ctrs, binds] = await Promise.all([
-        bag.Api.docker('/volumes'),
-        bag.Api.docker('/containers/json?all=true'),
+        bag.Api.docker('/volumes?scope=mine'),
+        bag.Api.docker('/containers/json?all=true&scope=mine'),
         bag.Api.bindVolumes().catch(() => ({ Volumes: [] })),
       ]);
       containers = ctrs || [];

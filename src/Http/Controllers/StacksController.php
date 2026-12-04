@@ -219,17 +219,6 @@ final class StacksController extends BaseController
     public function createStack(Request $request, array $user): Response
     {
         $endpointId = (int) ($request->query('endpointId') ?? 1);
-        if ($endpointId < 1) {
-            return Response::error('Choisissez un nœud pour déployer la stack', 400);
-        }
-        $ep = $this->repo->getEndpoint($endpointId);
-        if (!$ep) {
-            return Response::error('Environnement introuvable', 404);
-        }
-        if (!$this->endpointAcl->can($user, $endpointId, EndpointAcl::OPERATE)) {
-            return Response::error('Permissions insuffisantes sur ce nœud', 403);
-        }
-        $isAgent = ($ep['kind'] ?? 'local') === 'agent';
         $body = $request->json();
         $name = trim((string) ($body['Name'] ?? $body['name'] ?? ''));
         $content = (string) ($body['StackFileContent'] ?? $body['stackFileContent'] ?? '');
@@ -237,76 +226,50 @@ final class StacksController extends BaseController
         if (!is_array($env)) {
             $env = [];
         }
-        if ($name === '' || $content === '') {
-            return Response::error('Le nom et le contenu Compose sont requis', 400);
+        $pullImages = !empty($body['PullImages']) || !empty($body['pullImages']) || !empty($body['Pull']);
+        $result = $this->createComposeStackDeployment(
+            $user,
+            $endpointId,
+            $name,
+            $content,
+            $env,
+            $pullImages,
+            false,
+        );
+        if ($result instanceof Response) {
+            return $result;
         }
-        if (!preg_match('/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/', $name)) {
-            return Response::error('Nom de stack invalide', 400);
-        }
-        if ($deny = $this->assertComposeSafeForUser($content, $env, $user)) {
-            return $deny;
-        }
-
-        $entryPoint = 'docker-compose.yml';
-        $projectPath = null;
-        $deployedOnAgent = false;
+        $row = $result['stack'];
+        $pinnedPorts = [];
         try {
-            foreach ($this->repo->listStacks($endpointId) as $existing) {
-                if (strcasecmp((string) $existing['name'], $name) === 0) {
-                    return Response::error('Une stack avec ce nom existe déjà', 409);
-                }
-            }
-            $content = Ownership::injectComposeServiceLabels($content, Ownership::labelsFor($user));
-            // Miroir YAML local (éditeur UI) — déploiement réel sur local ou agent
-            // Préfixe ep{N}_ pour éviter collision de miroirs entre nœuds
-            $mirrorKey = $isAgent ? ('ep' . $endpointId . '_' . $name) : $name;
-            $projectPath = $this->compose->writeComposeFile($mirrorKey, $content, $entryPoint);
-            $this->compose->writeEnvFile($projectPath, $env);
-            $pullImages = !empty($body['PullImages']) || !empty($body['pullImages']) || !empty($body['Pull']);
-            if ($isAgent) {
-                $this->agentComposeClient($ep)->up($name, $content, $env, $entryPoint, $pullImages);
-                $deployedOnAgent = true;
-            } else {
-                $this->compose->up($projectPath, $name, $env, $pullImages);
-            }
-            $row = $this->repo->createStack(
-                $name,
+            $pinnedPorts = $this->pinEphemeralPortsAfterDeploy(
+                $row,
                 $endpointId,
-                $projectPath,
-                $entryPoint,
+                $name,
+                $content,
                 $env,
-                (string) $user['username'],
+                $user,
             );
-            $this->imageUpdates->invalidateStack((int) ($row['id'] ?? 0));
-            $this->imageUpdates->invalidateContainers($endpointId);
+            if ($pinnedPorts !== []) {
+                $fresh = $this->repo->getStack((int) ($row['id'] ?? 0));
+                if (is_array($fresh)) {
+                    $row = $fresh;
+                }
+            }
         } catch (\Throwable $e) {
-            if ($deployedOnAgent && is_array($ep ?? null)) {
-                try {
-                    $this->agentComposeClient($ep)->down($name, $env, $entryPoint);
-                } catch (\Throwable) {
-                }
-            }
-            if (is_string($projectPath) && $projectPath !== '') {
-                if (!$isAgent) {
-                    try {
-                        $this->compose->down($projectPath, $name, $env);
-                    } catch (\Throwable) {
-                    }
-                }
-                $this->compose->removeProjectDir($projectPath);
-            }
-            return Response::error($e->getMessage(), 500);
+            error_log('[WharfMaster] pin ephemeral ports (stack.create): ' . $e->getMessage());
         }
-
         $this->audit($user, 'stack.create', 'Création de la stack « ' . $name . ' »', $request, [
             'stackId' => (int) ($row['id'] ?? 0),
             'name' => $name,
             'endpointId' => $endpointId,
+            'pinnedPorts' => $pinnedPorts,
         ]);
-        if (is_array($row)) {
-            $this->syncBindVolumesForStack($row);
+        $fmt = $this->formatStack($row);
+        if ($pinnedPorts !== []) {
+            $fmt['PinnedPorts'] = $pinnedPorts;
         }
-        return Response::json($this->formatStack($row), 200);
+        return Response::json($fmt, 200);
     }
 
     /** @param array<string, mixed> $user */
@@ -342,7 +305,6 @@ final class StacksController extends BaseController
         }
 
         try {
-            $content = Ownership::injectComposeServiceLabels($content, Ownership::labelsFor($user));
             $this->compose->writeComposeContent(
                 (string) $stack['project_path'],
                 $content,
@@ -370,15 +332,40 @@ final class StacksController extends BaseController
             return Response::error($e->getMessage(), 500);
         }
 
+        $pinnedPorts = [];
+        try {
+            $pinnedPorts = $this->pinEphemeralPortsAfterDeploy(
+                is_array($row) ? $row : $stack,
+                (int) ($stack['endpoint_id'] ?? 0),
+                (string) $stack['name'],
+                $content,
+                $env,
+                $user,
+            );
+            if ($pinnedPorts !== []) {
+                $freshPinned = $this->repo->getStack($id);
+                if (is_array($freshPinned)) {
+                    $row = $freshPinned;
+                }
+            }
+        } catch (\Throwable $e) {
+            error_log('[WharfMaster] pin ephemeral ports (stack.update): ' . $e->getMessage());
+        }
+
         $this->audit($user, 'stack.update', 'Mise à jour de la stack « ' . $stack['name'] . ' »', $request, [
             'stackId' => $id,
             'name' => $stack['name'],
+            'pinnedPorts' => $pinnedPorts,
         ]);
         $fresh = $row ?? $stack;
         if (is_array($fresh)) {
             $this->syncBindVolumesForStack($fresh);
         }
-        return Response::json($this->formatStack($fresh));
+        $fmt = $this->formatStack($fresh);
+        if ($pinnedPorts !== []) {
+            $fmt['PinnedPorts'] = $pinnedPorts;
+        }
+        return Response::json($fmt);
     }
 
     /** @param array{id:int,username:string,role:int} $user */

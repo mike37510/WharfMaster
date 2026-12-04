@@ -2625,6 +2625,15 @@ button.img-usage-btn:active {
   font-size: 12px;
   line-height: 1.4;
 }
+.file-pick-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.file-pick-row .mono {
+  font-size: 12.5px;
+}
 .stat-card-row .sparkline {
   margin: 0;
   height: 34px;
@@ -3617,6 +3626,92 @@ button.quick-tile {
     grid-template-columns: 1fr auto;
   }
   .env-row .env-name { grid-column: 1 / -1; }
+}
+
+/* Template variable editor cards */
+#tvar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.tvar-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel, var(--bg-elevated, transparent));
+}
+.tvar-card-top,
+.tvar-card-bottom {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  min-width: 0;
+}
+.tvar-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  min-width: 0;
+  flex: 0 0 auto;
+}
+.tvar-field-grow {
+  flex: 1 1 auto;
+}
+.tvar-field-key {
+  flex: 0 0 160px;
+  max-width: 200px;
+}
+.tvar-field-type {
+  flex: 0 0 120px;
+}
+.tvar-field-lab {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--muted);
+  line-height: 1.2;
+}
+.tvar-card input,
+.tvar-card select {
+  width: 100%;
+  margin: 0;
+  min-width: 0;
+}
+.tvar-card .tvar-req-lab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  height: 36px;
+  padding: 0 4px 0 2px;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+  color: var(--text, inherit);
+  margin: 0;
+}
+.tvar-card .tvar-remove {
+  flex: 0 0 auto;
+  margin-bottom: 2px;
+}
+@media (max-width: 720px) {
+  .tvar-card-top,
+  .tvar-card-bottom {
+    flex-wrap: wrap;
+  }
+  .tvar-field-key,
+  .tvar-field-type {
+    flex: 1 1 140px;
+    max-width: none;
+  }
+  .tvar-card .tvar-remove {
+    margin-left: auto;
+  }
 }
 
 .tabs {

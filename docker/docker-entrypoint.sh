@@ -42,7 +42,14 @@ if [ -x /usr/local/bin/console-ws ]; then
   export DOCKER_SOCKET="${DOCKER_SOCKET:-/var/run/docker.sock}"
   export DOCKER_API_VERSION="${DOCKER_API_VERSION:-v1.45}"
   echo "[wharfmaster] starting console-ws on ${CONSOLE_WS_LISTEN}"
-  /usr/local/bin/console-ws >>/tmp/console-ws.log 2>&1 &
+  # Respawn if the bridge dies (otherwise Apache returns 503 on /api/websocket/)
+  (
+    while true; do
+      /usr/local/bin/console-ws >>/tmp/console-ws.log 2>&1 || true
+      echo "[wharfmaster] console-ws exited — restart in 2s" >>/tmp/console-ws.log
+      sleep 2
+    done
+  ) &
 else
   echo "[wharfmaster] WARN: console-ws binary missing — interactive console disabled" >&2
 fi

@@ -129,6 +129,14 @@ final class ContainersController extends BaseController
                 ? $this->imageUpdates->registryCredsForImage($image, $this->registriesWithPasswordsForUser($user))
                 : [];
             $result = (new ContainerRecreate($docker))->upgrade($containerId, $pull, $creds);
+            $newId = (string) ($result['Id'] ?? '');
+            $cname = (string) ($result['Name'] ?? '');
+            if ($newId !== '') {
+                $scope->claimForUser('container', $scopedUser, $newId, $cname !== '' ? [$cname] : []);
+            }
+            if ($containerId !== '' && strcasecmp($containerId, $newId) !== 0) {
+                $this->repo->releaseDockerResource($endpointId, 'container', $containerId);
+            }
             $this->imageUpdates->invalidateContainers($endpointId);
             $this->audit(
                 $user,

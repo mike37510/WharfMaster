@@ -1,6 +1,6 @@
 # WharfMaster — Documentation
 
-Guide d’utilisation de la console et de l’**API HTTP**. Version applicative : **2.4.0**.
+Guide d’utilisation de la console et de l’**API HTTP**. Version applicative : **2.6.0**.
 
 | | |
 |---|---|
@@ -19,8 +19,9 @@ Guide d’utilisation de la console et de l’**API HTTP**. Version applicative 
 
 - conteneurs, images, volumes, réseaux ;
 - stacks Compose (nœud local **et** agents distants) ;
+- **templates Compose** (catalogue privé / partagé / public, variables `[[…]]`) ;
 - registres (Docker Hub / Registry V2) ;
-- multi-utilisateurs (labels owner) + **partages** de ressources ;
+- multi-utilisateurs (ownership SQLite + projets Compose) + **partages** de ressources ;
 - **équipes**, **ACL par nœud**, **SSO AD/LDAP** ;
 - **scheduler** (start / stop / restart de stacks) ;
 - **scan CVE Trivy** (pastilles Images, cache 24 h, conservation du dernier résultat si Trivy KO) ;
@@ -72,6 +73,7 @@ DocumentRoot = **`public/`** uniquement (`src/`, `config/`, `var/`, `agent/` hor
 |------|---------|
 | Tableau de bord | Stats, ressources hôte (courbes navigables), activité, prune (admin) |
 | Stacks | Compose : déployer, start/stop/restart, conteneurs liés, topologie, schedules, MàJ images |
+| Templates | Catalogue Compose (privé / partagé / public), variables `[[…]]`, déploiement → stack |
 | Conteneurs | CRUD, logs, console, inspect, stats, topologie, pastille charge, MàJ image |
 | Volumes | Named + binds, explorateur de fichiers |
 | Images | Liste, pull, build, pastilles CVE + usage |
@@ -189,7 +191,7 @@ Variables utiles :
 ```bash
 export DOCKER_SOCKET=/var/run/docker.sock
 export WM_MASTER_KEY='…'          # chiffrement mots de passe registres
-export WHARFMASTER_AGENT_IMAGE=ghcr.io/mike37510/wharfmaster-agent:2.4.0
+export WHARFMASTER_AGENT_IMAGE=ghcr.io/mike37510/wharfmaster-agent:2.6.0
 ```
 
 Backup admin :
@@ -371,7 +373,42 @@ curl -fsS -X POST \
 
 ---
 
-## 11. API — registres
+## 11. API — templates Compose
+
+Catalogue de stacks Compose prêts à déployer (`#templates`). Titre, slug, description (≥ 20 car.) et auteur obligatoires.
+
+| Méthode | Chemin | Description |
+|---------|--------|-------------|
+| GET | `/api/templates?filter=` | Liste visibles (`mine` / `public` / `shared` / vide) |
+| POST | `/api/templates` | Créer (`Title`, `Slug`, `Description`, `ComposeYaml`, `Variables`, `IsPublic`) |
+| GET | `/api/templates/{id}` | Détail + schéma variables |
+| PUT | `/api/templates/{id}` | Modifier (owner / admin) |
+| DELETE | `/api/templates/{id}` | Supprimer |
+| POST | `/api/templates/{id}/deploy?endpointId=` | Résoudre `[[…]]` + créer stack (`FromAppTemplate`) |
+| GET/POST | `/api/templates/{id}/shares` | Partages user / team |
+| DELETE | `/api/templates/{id}/shares/{sid}` | Retirer un partage |
+
+Built-ins : `[[user]]` / `[[username]]`, `[[userid]]`, `[[uuid]]`, `[[date]]`, `[[timestamp]]`, `[[randompassword]]` / `[[randompassword:N]]`, `[[inc]]` / `[[inc:ns]]`.
+
+Ports : `0:80` (ou variable `HOST_PORT=0`) publie un port dynamique Docker ; après create/update stack ou déploiement template, WharfMaster **fige** le port réel dans le Compose + `.env` (`PinnedPorts` dans la réponse).
+
+Déploiement :
+
+```bash
+curl -fsS -X POST \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  "$BASE/api/templates/1/deploy?endpointId=1" \
+  -d '{
+    "Name": "",
+    "Values": { "APP_NAME": "blog", "APP_PASSWORD": "" },
+    "PullImages": true
+  }'
+```
+
+---
+
+## 12. API — registres
 
 | Méthode | Chemin | Description |
 |---------|--------|-------------|
@@ -386,7 +423,7 @@ Secrets chiffrés (`enc:v1:…`) ; la liste n’expose pas le mot de passe.
 
 ---
 
-## 12. API — schedules & CVE
+## 13. API — schedules & CVE
 
 | Méthode | Chemin | Description |
 |---------|--------|-------------|
@@ -403,9 +440,9 @@ Si `TrivyEnabled=false` : advise → `Worst=disabled` ; scan manuel → 403.
 
 ---
 
-## 13. Agent distant
+## 14. Agent distant
 
-Image : `ghcr.io/mike37510/wharfmaster-agent:2.4.0` (ou `WHARFMASTER_AGENT_IMAGE`).
+Image : `ghcr.io/mike37510/wharfmaster-agent:2.6.0` (ou `WHARFMASTER_AGENT_IMAGE`).
 
 | Chemin agent | Description |
 |--------------|-------------|
@@ -421,14 +458,14 @@ curl -fsSL https://SERVEUR/agent/install.sh | sh -s -- \
   --token wmj_… \
   --advertise https://IP:9001 \
   --name mon-noeud \
-  --image ghcr.io/mike37510/wharfmaster-agent:2.4.0
+  --image ghcr.io/mike37510/wharfmaster-agent:2.6.0
 ```
 
 Pack ZIP : Paramètres → Nœuds → bundle (Dockerfile, sources, `deploy.sh`, `.env`).
 
 ---
 
-## 14. Sécurité (points clés)
+## 15. Sécurité (points clés)
 
 - Non-admin : pas de privileged / bind hôte / docker.sock / network|pid host ; Compose validé résolu.
 - ACL nœud : `read` / `operate` / `admin` (user ou équipe) ; admins globaux toujours OK.
@@ -439,7 +476,7 @@ Pack ZIP : Paramètres → Nœuds → bundle (Dockerfile, sources, `deploy.sh`, 
 
 ---
 
-## 15. Limites connues
+## 16. Limites connues
 
 - **Tous les nœuds** : agrégation surtout en lecture pour Docker.
 - Pas de placement multi-nœud d’une même stack.
@@ -449,12 +486,12 @@ Pack ZIP : Paramètres → Nœuds → bundle (Dockerfile, sources, `deploy.sh`, 
 - Pas de Kubernetes / Edge / NAT-tunnel ; l’agent doit être joignable depuis le principal.
 - Pas de SSO OIDC/SAML (LDAP/AD uniquement).
 - Backup = téléchargement ; restore manuel (`RESTORE.md`).
-- Templates « App Templates » / stacks Git : non fournis (Compose string uniquement).
+- Templates Compose natifs (catalogue WharfMaster) ; pas d’import catalogue Portainer App Templates / stacks Git.
 - Scan CVE dépend de Trivy ; désactivable sans bloquer les déploiements (dernier scan conservé si Trivy KO).
 
 ---
 
-## 16. Fichiers utiles
+## 17. Fichiers utiles
 
 | Fichier | Rôle |
 |---------|------|

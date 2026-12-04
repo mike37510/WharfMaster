@@ -493,16 +493,16 @@ export function install() {
     const cveOn = bag.trivyOn();
     if (all) {
       const [aggImg, aggCtr] = await Promise.all([
-        bag.dockerAll('/images/json'),
-        bag.dockerAll('/containers/json?all=true'),
+        bag.dockerAll('/images/json?scope=mine'),
+        bag.dockerAll('/containers/json?all=true&scope=mine'),
       ]);
       list = aggImg.items;
       containers = aggCtr.items;
       partial = aggImg.failed > 0 || aggCtr.failed > 0;
     } else {
       const tasks = [
-        bag.Api.docker('/images/json'),
-        bag.Api.docker('/containers/json?all=true'),
+        bag.Api.docker('/images/json?scope=mine'),
+        bag.Api.docker('/containers/json?all=true&scope=mine'),
       ];
       if (cveOn) tasks.push(bag.Api.imageScans(bag.Api.getEndpointId()).catch(() => ({ Items: [] })));
       const [imgs, ctrs, scans] = await Promise.all(tasks);

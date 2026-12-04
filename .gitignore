@@ -11,6 +11,21 @@ jwt.secret
 .env.*
 !.env.example
 !**/.env.example
+**/scheduler.api_key
+*.pem
+*.key
+!*.example.key
+
+# Local backups / archives (contain secrets)
+/backups/
+*.tar.gz
+*.zip
+!public/**/*.zip
+
+# Dev / migration scratch (not product)
+/cursor-migrate/
+/uploads/
+/agent-tools/
 
 # Apache / local overrides
 .devbox-db.php
@@ -35,7 +50,6 @@ Thumbs.db
 composer.lock
 /console-ws/console-ws
 /agent/console-ws
-
 
 # Captured source assets
 image_*.jpg

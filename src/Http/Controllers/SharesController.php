@@ -156,17 +156,34 @@ final class SharesController extends BaseController
     /** @param array{id:int,username:string,role:int} $user */
     private function userOwnsDockerObject(array $ep, array $user, string $type, string $key): bool
     {
+        $endpointId = (int) ($ep['id'] ?? 0);
+        $uid = Ownership::userId($user);
+        if ($this->repo->userOwnsDockerResource($uid, $endpointId, $type, $key)) {
+            return true;
+        }
         $docker = $this->dockerForEndpoint($ep);
         try {
             if ($type === 'container') {
                 $info = $docker->json('GET', '/containers/' . rawurlencode($key) . '/json');
                 $labels = $info['Config']['Labels'] ?? $info['Labels'] ?? [];
+                $id = (string) ($info['Id'] ?? $key);
+                $name = ltrim((string) ($info['Name'] ?? ''), '/');
+                if ($this->repo->userOwnsDockerResource($uid, $endpointId, $type, $id)
+                    || ($name !== '' && $this->repo->userOwnsDockerResource($uid, $endpointId, $type, $name))) {
+                    return true;
+                }
             } elseif ($type === 'volume') {
                 $info = $docker->json('GET', '/volumes/' . rawurlencode($key));
                 $labels = $info['Labels'] ?? [];
             } else {
                 $info = $docker->json('GET', '/networks/' . rawurlencode($key));
                 $labels = $info['Labels'] ?? [];
+                $id = (string) ($info['Id'] ?? $key);
+                $name = (string) ($info['Name'] ?? '');
+                if ($this->repo->userOwnsDockerResource($uid, $endpointId, $type, $id)
+                    || ($name !== '' && $this->repo->userOwnsDockerResource($uid, $endpointId, $type, $name))) {
+                    return true;
+                }
             }
         } catch (\Throwable) {
             return false;
@@ -174,14 +191,14 @@ final class SharesController extends BaseController
         if (!is_array($labels)) {
             $labels = [];
         }
-        // Owner label OR compose project belonging to a stack the user owns.
+        // Compose project belonging to a stack the user owns.
         $ownedStacks = [];
-        foreach ($this->repo->listStacks((int) ($ep['id'] ?? 0)) as $stack) {
+        foreach ($this->repo->listStacks($endpointId) as $stack) {
             if (strcasecmp((string) ($stack['created_by'] ?? ''), Ownership::username($user)) === 0) {
                 $ownedStacks[] = (string) ($stack['name'] ?? '');
             }
         }
-        return Ownership::ownsDockerResource($labels, $user, $ownedStacks);
+        return Ownership::ownsComposeProject($labels, $ownedStacks);
     }
 
     private function normalizeKey(string $type, string $key): string

@@ -8,14 +8,15 @@ export function install() {
     }
     const filter = bag.state.dashFilter || 'all';
     bag.root.innerHTML = bag.shell('Tableau de bord', bag.pageLoadingHtml('Chargement du tableau de bord…'), {
-      subtitle: 'Vue d’ensemble de votre environnement Docker',
+      subtitle: 'Vue d’ensemble de vos ressources Docker',
       hidePageHeader: true,
     });
+    // scope=mine : uniquement ressources du user connecté (même pour un admin)
     const [containers, images, volumes, networks, stacks, info, df, host] = await Promise.all([
-      bag.Api.docker('/containers/json?all=true'),
-      bag.Api.docker('/images/json'),
-      bag.Api.docker('/volumes'),
-      bag.Api.docker('/networks'),
+      bag.Api.docker('/containers/json?all=true&scope=mine'),
+      bag.Api.docker('/images/json?scope=mine'),
+      bag.Api.docker('/volumes?scope=mine'),
+      bag.Api.docker('/networks?scope=mine'),
       bag.Api.stacks(),
       bag.Api.docker('/info').catch(() => ({})),
       bag.Api.docker('/system/df').catch(() => ({})),
@@ -180,7 +181,7 @@ export function install() {
           </div>
         </div>
       </div>
-    `, { subtitle: 'Vue d’ensemble de votre environnement Docker', hidePageHeader: true });
+    `, { subtitle: 'Vos ressources Docker', hidePageHeader: true });
 
     bag.bindSearch('dashboard');
     bag.startDashMetricSampler();
@@ -203,10 +204,10 @@ export function install() {
     });
 
     const [cAgg, iAgg, vAgg, nAgg] = await Promise.all([
-      bag.dockerAll('/containers/json?all=true'),
-      bag.dockerAll('/images/json'),
-      bag.dockerAll('/volumes', { pick: (d) => d?.Volumes || [] }),
-      bag.dockerAll('/networks'),
+      bag.dockerAll('/containers/json?all=true&scope=mine'),
+      bag.dockerAll('/images/json?scope=mine'),
+      bag.dockerAll('/volumes?scope=mine', { pick: (d) => d?.Volumes || [] }),
+      bag.dockerAll('/networks?scope=mine'),
     ]);
 
     const list = cAgg.items;
@@ -292,7 +293,7 @@ export function install() {
 
     bag.root.innerHTML = bag.shell('Tableau de bord', `
       ${bag.dashHeroHtml({
-        subtitle: 'Vue agrégée de tous vos nœuds Docker — une interface moderne.',
+        subtitle: 'Agrégat de vos ressources sur tous les nœuds.',
       })}
       ${partial ? `<div class="info-box" style="margin-bottom:12px">Agrégat partiel.${failMsg}</div>` : ''}
       <div class="stat-grid dash-hero-stats">

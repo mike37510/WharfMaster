@@ -1,6 +1,42 @@
 import { bag } from '../bag.js';
 
 export function install() {
+  bag.openStacksHelpModal = function openStacksHelpModal() {
+    bag.closeAppModal?.();
+    const host = bag.modalHost();
+    host.innerHTML = `
+      <div class="modal-backdrop">
+        <div class="modal modal-form modal-form-wide" role="dialog" aria-modal="true">
+          <div class="modal-head">
+            <div>
+              <h3>Aide stacks Compose</h3>
+              <div class="modal-sub">Déploiement, partage, planification et mise à jour</div>
+            </div>
+            <button type="button" class="icon-btn" data-close-modal title="Fermer" aria-label="Fermer">✕</button>
+          </div>
+          <div class="table-wrap" style="margin-bottom:1rem">
+            <table class="data">
+              <thead><tr><th>Action</th><th>Explication</th></tr></thead>
+              <tbody>
+                <tr><td>Démarrer / arrêter / redémarrer</td><td>Contrôle immédiat de la stack entière.</td></tr>
+                <tr><td>Pull + redéployer</td><td>Tire les images puis relance la stack avec le Compose enregistré.</td></tr>
+                <tr><td>Planifications</td><td>Scheduler stack-only : start, stop ou restart sur cron.</td></tr>
+                <tr><td>Exporter</td><td>Archive compose + volumes exportables selon les limites prévues.</td></tr>
+                <tr><td>Enregistrer comme template</td><td>Transforme une stack existante en template réutilisable.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p class="muted" style="margin:0 0 12px">
+            Les stacks restent liées à un nœud, mais l’interface sait agréger la lecture sur plusieurs nœuds.
+          </p>
+          <div class="actions-bar">
+            <button type="button" class="btn" data-close-modal>Fermer</button>
+          </div>
+        </div>
+      </div>`;
+    bag.bindAppModalChrome();
+  };
+
   bag.viewStacks = async function viewStacks() {
     const all = bag.isAllNodes();
     if (bag.state.route === 'stacks/new') {
@@ -72,6 +108,7 @@ export function install() {
         ${all ? '' : `<a class="btn btn-info btn-create" href="#stacks/new" title="Créer une stack">
           <span class="btn-ico">${bag.ico('plus')}</span><span>Créer une stack</span>
         </a>`}
+        <button type="button" class="btn btn-sm" id="stacks-help">Aide</button>
         ${bag.bulkDeleteBtnHtml()}
         <div class="spacer"></div>
         <span class="muted" style="font-size:12px">● vert = à jour · ● orange = mise à jour dispo · cache 24 h</span>
@@ -89,9 +126,13 @@ export function install() {
           ${bag.sortTh('Créé', 'created', 'stacks')}
           <th>Actions</th>
         </tr></thead>
-        <tbody>${rows || `<tr><td colspan="${colSpan}" class="empty">Aucune stack disponible.</td></tr>`}</tbody>
+        <tbody>${rows || `<tr><td colspan="${colSpan}" class="empty">${all
+          ? 'Aucune stack sur aucun nœud.'
+          : `Aucune stack sur ce nœud (${bag.esc(bag.endpointLabel(bag.state.endpointId))}). Les stacks Compose sont souvent sur « local » — changez le sélecteur de nœud en haut, ou choisissez « Tous les nœuds ».`
+        }</td></tr>`}</tbody>
       </table></div>`, { subtitle: all ? 'Vue agrégée' : 'Projets Compose' });
     bag.bindRefresh();
+    document.getElementById('stacks-help')?.addEventListener('click', () => bag.openStacksHelpModal());
     bag.bindShareButtons();
     bag.bindMoreActions();
     bag.bindPagedSearch('stacks');
@@ -677,7 +718,7 @@ export function install() {
   web:
     image: nginx:alpine
     ports:
-      - "8090:80"
+      - "0:80"
   `;
     const initialEnv = Array.isArray(existing?.Env) ? existing.Env : [];
     bag.root.innerHTML = bag.shell(isEdit ? 'Modifier la stack' : 'Créer une stack', `
@@ -690,6 +731,9 @@ export function install() {
 
       <div class="form-group">
         <label class="field-label">Fichier Compose <span class="req">*</span></label>
+        <div class="info-box" style="margin-bottom:10px">
+          Port hôte <code>0</code> (ex. <code>"0:80"</code>) : Docker choisit un port libre, puis WharfMaster le <strong>fige</strong> dans le Compose après déploiement.
+        </div>
         <div class="code-editor code-editor-yaml">
           <div class="code-editor-bar">
             <span class="yaml-hint muted">YAML · indentation 2 espaces</span>
@@ -854,11 +898,17 @@ export function install() {
           }
           return;
         }
+        let saved;
         if (isEdit) {
           bag.rememberListFocus({ id: String(existing.Id), name: existing.Name || name || '', y: 0 });
-          await bag.Api.updateStack(existing.Id, content, Env, pullImages);
+          saved = await bag.Api.updateStack(existing.Id, content, Env, pullImages);
         } else {
-          await bag.Api.createStack(name, content, Env, pullImages);
+          saved = await bag.Api.createStack(name, content, Env, pullImages);
+        }
+        const pinned = Array.isArray(saved?.PinnedPorts) ? saved.PinnedPorts : [];
+        if (pinned.length && errBox) {
+          const detail = pinned.map((p) => `${p.service || '?'}:${p.containerPort} → hôte ${p.hostPort}`).join(' · ');
+          errBox.innerHTML = `<div class="info-box">Ports figés : ${bag.esc(detail)}</div>`;
         }
         const cur = (location.hash || '').replace(/^#/, '') || 'stacks';
         if (cur === 'stacks') await bag.viewStacks();
@@ -1103,6 +1153,7 @@ export function install() {
           ${bag.iconBtn({ act: 'restart', id: stack.Id, title: stackRunning ? 'Redémarrer' : 'Stack arrêtée', icon: 'restart', disabled: !stackRunning })}
           ${bag.iconBtn({ elId: 'edit', title: 'Éditeur', icon: 'edit', info: true })}
           ${bag.iconBtn({ title: 'Partager', icon: 'users', info: true, shareType: 'stack', shareKey: String(stack.Id) })}
+          ${bag.iconBtn({ elId: 'stack-as-template', title: 'Enregistrer comme template', icon: 'templates', info: true })}
           ${bag.iconBtn({ elId: 'stack-pull-redeploy', title: 'Pull images + redéployer', icon: 'pull' })}
           ${bag.iconBtn({ act: 'remove', id: stack.Id, title: 'Supprimer', icon: 'remove', danger: true })}
         </div>
@@ -1167,6 +1218,9 @@ export function install() {
       editBtn.onclick = () =>
         bag.showStackEditor({ Id: stack.Id, Name: stack.Name, content: file.StackFileContent, Env: stack.Env || [] });
     }
+    document.getElementById('stack-as-template')?.addEventListener('click', () => {
+      bag.openSaveStackAsTemplate(stack, file.StackFileContent || '');
+    });
     bag.onBusyClick(document.getElementById('stack-export'), async () => {
       const status = document.getElementById('stack-export-status');
       const setStatus = (html) => { if (status) status.innerHTML = html; };

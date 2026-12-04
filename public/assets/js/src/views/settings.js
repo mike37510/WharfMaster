@@ -1,6 +1,45 @@
 import { bag } from '../bag.js';
 
 export function install() {
+  bag.openBackupHelpModal = function openBackupHelpModal() {
+    bag.closeAppModal?.();
+    const host = bag.modalHost();
+    host.innerHTML = `
+      <div class="modal-backdrop">
+        <div class="modal modal-form modal-form-wide" role="dialog" aria-modal="true">
+          <div class="modal-head">
+            <div>
+              <h3>Aide backup / restore</h3>
+              <div class="modal-sub">Ce qui est sauvegardé, ce qui ne l’est pas, et comment repartir</div>
+            </div>
+            <button type="button" class="icon-btn" data-close-modal title="Fermer" aria-label="Fermer">✕</button>
+          </div>
+          <div class="table-wrap" style="margin-bottom:1rem">
+            <table class="data">
+              <thead><tr><th>Inclus</th><th>Non inclus</th></tr></thead>
+              <tbody>
+                <tr>
+                  <td>SQLite, utilisateurs, équipes, ACL, stacks, templates, registres, audit, métriques, settings, Compose, Dockerfiles, secret JWT</td>
+                  <td>Volumes Docker réels sur les hôtes, images Docker, filesystem complet des conteneurs</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="section-title">Usage conseillé</div>
+          <ol style="margin:0 0 12px;padding-left:1.2em">
+            <li>Télécharger régulièrement le backup ZIP complet.</li>
+            <li>Le conserver hors du serveur WharfMaster.</li>
+            <li>Vérifier son intégrité avant un vrai besoin de reprise.</li>
+            <li>Suivre le guide de restauration fourni dans l’archive.</li>
+          </ol>
+          <div class="actions-bar">
+            <button type="button" class="btn" data-close-modal>Fermer</button>
+          </div>
+        </div>
+      </div>`;
+    bag.bindAppModalChrome();
+  };
+
   bag.viewSettings = async function viewSettings() {
     await bag.loadPublicUrl();
     let settings = {};
@@ -87,8 +126,22 @@ export function install() {
         <div class="actions-bar" style="gap:8px;flex-wrap:wrap">
           <button type="button" class="btn btn-primary" id="backup-full">Télécharger le backup complet</button>
           <button type="button" class="btn" id="backup-sqlite" title="Base seule">SQLite uniquement</button>
+          <button type="button" class="btn btn-sm" id="backup-help">Aide</button>
+        </div>
+        <div class="form-group" style="margin-top:14px">
+          <label class="field-label">Analyser un backup avant restauration</label>
+          <div class="file-pick-row">
+            <button type="button" class="btn" id="backup-import-trigger">Choisir une archive ZIP</button>
+            <span class="muted mono" id="backup-import-name">Aucun fichier choisi</span>
+          </div>
+          <input id="backup-import-file" type="file" accept=".zip,application/zip" hidden>
+          <p class="field-hint muted">Contrôle la structure ZIP, le manifeste et les fichiers attendus sans rien restaurer automatiquement.</p>
+          <div class="actions-bar" style="margin-top:10px">
+            <button type="button" class="btn" id="backup-inspect">Analyser l’archive</button>
+          </div>
         </div>
         <p class="muted" id="backup-status" style="margin:10px 0 0;font-size:12px"></p>
+        <div id="backup-inspect-result" style="margin-top:14px"></div>
       </div>` : ''}
     `);
     bag.onBusyClick(document.getElementById('save-settings'), async () => {
@@ -130,6 +183,13 @@ export function install() {
     }, { disableSiblings: false, minMs: 250 });
 
     const backupStatus = document.getElementById('backup-status');
+    const backupFileInput = document.getElementById('backup-import-file');
+    const backupFileName = document.getElementById('backup-import-name');
+    document.getElementById('backup-import-trigger')?.addEventListener('click', () => backupFileInput?.click());
+    backupFileInput?.addEventListener('change', () => {
+      const f = backupFileInput.files?.[0];
+      if (backupFileName) backupFileName.textContent = f ? f.name : 'Aucun fichier choisi';
+    });
     const runBackup = async (format) => {
       const errBox = document.getElementById('settings-err');
       if (errBox) errBox.innerHTML = '';
@@ -146,8 +206,52 @@ export function install() {
     };
     const fullBtn = document.getElementById('backup-full');
     const sqliteBtn = document.getElementById('backup-sqlite');
+    const inspectBtn = document.getElementById('backup-inspect');
+    document.getElementById('backup-help')?.addEventListener('click', () => bag.openBackupHelpModal());
     if (fullBtn) bag.onBusyClick(fullBtn, () => runBackup('zip'), { disableSiblings: false, minMs: 300 });
     if (sqliteBtn) bag.onBusyClick(sqliteBtn, () => runBackup('sqlite'), { disableSiblings: false, minMs: 300 });
+    if (inspectBtn) bag.onBusyClick(inspectBtn, async () => {
+      const errBox = document.getElementById('settings-err');
+      const out = document.getElementById('backup-inspect-result');
+      const file = backupFileInput?.files?.[0];
+      if (errBox) errBox.innerHTML = '';
+      if (out) out.innerHTML = '';
+      if (!file) {
+        if (errBox) errBox.innerHTML = '<div class="error-box">Sélectionnez une archive ZIP à analyser.</div>';
+        return;
+      }
+      if (backupStatus) backupStatus.textContent = `Analyse de ${file.name}…`;
+      try {
+        const res = await bag.Api.inspectBackup(file);
+        if (backupStatus) backupStatus.textContent = `Analyse terminée : ${res.Filename}`;
+        const manifest = res.Manifest || {};
+        const warnings = Array.isArray(res.Warnings) ? res.Warnings : [];
+        const errors = Array.isArray(res.Errors) ? res.Errors : [];
+        const preview = Array.isArray(res.EntriesPreview) ? res.EntriesPreview : [];
+        if (out) {
+          out.innerHTML = `
+            ${res.Ok ? '<div class="info-box">Archive exploitable pour une reprise guidée.</div>' : '<div class="error-box">Archive incomplète ou incohérente.</div>'}
+            ${errors.map((m) => `<div class="error-box" style="margin-top:8px">${bag.esc(m)}</div>`).join('')}
+            ${warnings.map((m) => `<div class="info-box" style="margin-top:8px">${bag.esc(m)}</div>`).join('')}
+            <div class="panel" style="margin-top:12px">
+              <div class="section-title" style="margin-top:0">Manifest</div>
+              <dl class="kv">
+                <dt>Version app</dt><dd>${bag.esc(manifest.version || manifest.config?.version || '—')}</dd>
+                <dt>Créé le</dt><dd>${bag.esc(manifest.createdAt || '—')}</dd>
+                <dt>Créé par</dt><dd>${bag.esc(manifest.createdBy || '—')}</dd>
+                <dt>Entrées ZIP</dt><dd>${bag.esc(String(res.EntryCount || 0))}</dd>
+              </dl>
+              <div class="section-title">Checklist restauration</div>
+              <pre class="compose-preview cm-s-wharf" style="white-space:pre-wrap">${bag.esc(res.RestoreGuide || '')}</pre>
+              <div class="section-title">Aperçu archive</div>
+              <pre class="compose-preview cm-s-wharf" style="white-space:pre-wrap">${bag.esc(preview.join('\n'))}</pre>
+            </div>`;
+        }
+      } catch (err) {
+        if (backupStatus) backupStatus.textContent = '';
+        if (errBox) errBox.innerHTML = `<div class="error-box">${bag.esc(err.message || 'Analyse impossible')}</div>`;
+      }
+    }, { disableSiblings: false, minMs: 300 });
   }
 
   bag.viewSettingsAuth = async function viewSettingsAuth() {

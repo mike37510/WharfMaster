@@ -113,7 +113,7 @@ export function install() {
 
     (async () => {
       try {
-        const data = await bag.Api.docker('/volumes');
+        const data = await bag.Api.docker('/volumes?scope=mine');
         volumeNames = (data?.Volumes || []).map((v) => v.Name).filter(Boolean).sort((a, b) => a.localeCompare(b));
         volListEl?.querySelectorAll('.vol-name').forEach((sel) => {
           const cur = sel.value;
@@ -725,8 +725,8 @@ export function install() {
     let failMsg = '';
     if (all) {
       const [agg, aggImg] = await Promise.all([
-        bag.dockerAll('/containers/json?all=true'),
-        bag.dockerAll('/images/json').catch(() => ({ items: [] })),
+        bag.dockerAll('/containers/json?all=true&scope=mine'),
+        bag.dockerAll('/images/json?scope=mine').catch(() => ({ items: [] })),
       ]);
       list = agg.items;
       images = aggImg.items || [];
@@ -737,8 +737,8 @@ export function install() {
         : '';
     } else {
       const [ctrs, imgs] = await Promise.all([
-        bag.Api.docker('/containers/json?all=true'),
-        bag.Api.docker('/images/json').catch(() => []),
+        bag.Api.docker('/containers/json?all=true&scope=mine'),
+        bag.Api.docker('/images/json?scope=mine').catch(() => []),
       ]);
       list = ctrs || [];
       images = imgs || [];
@@ -1065,8 +1065,8 @@ export function install() {
       if (!mount || typeof bag.renderTopologySectionHtml !== 'function') return;
       try {
         const [netsData, ctrs] = await Promise.all([
-          bag.Api.docker('/networks'),
-          bag.Api.docker('/containers/json?all=true'),
+          bag.Api.docker('/networks?scope=mine'),
+          bag.Api.docker('/containers/json?all=true&scope=mine'),
         ]);
         const networks = Array.isArray(netsData?.Networks) ? netsData.Networks : (Array.isArray(netsData) ? netsData : []);
         let containers = Array.isArray(ctrs) ? ctrs : [];

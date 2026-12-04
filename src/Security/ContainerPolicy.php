@@ -129,7 +129,7 @@ final class ContainerPolicy
 
         $body['HostConfig'] = $hc;
 
-        // Prevent overriding owner labels
+        // Ignore legacy owner labels (ownership is tracked in DB now)
         if (isset($body['Labels']) && is_array($body['Labels'])) {
             unset($body['Labels']['dockermanager.owner'], $body['Labels']['dockermanager.owner_id']);
         }

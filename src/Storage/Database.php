@@ -244,6 +244,79 @@ CREATE TABLE IF NOT EXISTS resource_shares (
 );
 CREATE INDEX IF NOT EXISTS idx_resource_shares_grantee ON resource_shares(grantee_type, grantee_id);
 CREATE INDEX IF NOT EXISTS idx_resource_shares_resource ON resource_shares(resource_type, endpoint_id, resource_key);
+
+CREATE TABLE IF NOT EXISTS docker_resource_owners (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    endpoint_id INTEGER NOT NULL,
+    resource_type TEXT NOT NULL,
+    resource_key TEXT NOT NULL,
+    user_id INTEGER NOT NULL,
+    username TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    UNIQUE(endpoint_id, resource_type, resource_key),
+    FOREIGN KEY(endpoint_id) REFERENCES endpoints(id) ON DELETE CASCADE,
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_docker_owners_user ON docker_resource_owners(user_id, resource_type);
+CREATE INDEX IF NOT EXISTS idx_docker_owners_lookup ON docker_resource_owners(endpoint_id, resource_type, user_id);
+
+CREATE TABLE IF NOT EXISTS templates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    slug TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    compose_yaml TEXT NOT NULL DEFAULT '',
+    variables_json TEXT NOT NULL DEFAULT '[]',
+    owner_id INTEGER NOT NULL,
+    owner_username TEXT NOT NULL DEFAULT '',
+    is_public INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    FOREIGN KEY(owner_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_templates_owner ON templates(owner_id);
+CREATE INDEX IF NOT EXISTS idx_templates_public ON templates(is_public);
+
+CREATE TABLE IF NOT EXISTS template_shares (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    template_id INTEGER NOT NULL,
+    grantee_type TEXT NOT NULL DEFAULT 'user',
+    grantee_id INTEGER NOT NULL,
+    created_by_user_id INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE(template_id, grantee_type, grantee_id),
+    FOREIGN KEY(template_id) REFERENCES templates(id) ON DELETE CASCADE,
+    FOREIGN KEY(created_by_user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_template_shares_grantee ON template_shares(grantee_type, grantee_id);
+CREATE INDEX IF NOT EXISTS idx_template_shares_template ON template_shares(template_id);
+
+CREATE TABLE IF NOT EXISTS template_counters (
+    template_id INTEGER NOT NULL,
+    namespace TEXT NOT NULL DEFAULT '',
+    value INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(template_id, namespace),
+    FOREIGN KEY(template_id) REFERENCES templates(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS template_versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    template_id INTEGER NOT NULL,
+    version_no INTEGER NOT NULL,
+    slug TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    compose_yaml TEXT NOT NULL DEFAULT '',
+    variables_json TEXT NOT NULL DEFAULT '[]',
+    created_by_user_id INTEGER,
+    created_by_username TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    UNIQUE(template_id, version_no),
+    FOREIGN KEY(template_id) REFERENCES templates(id) ON DELETE CASCADE,
+    FOREIGN KEY(created_by_user_id) REFERENCES users(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS idx_template_versions_template ON template_versions(template_id, version_no DESC);
 SQL);
         $this->ensureColumn('registries', 'owner_id', 'INTEGER');
         $this->ensureColumn('registries', 'owner_username', "TEXT NOT NULL DEFAULT ''");

@@ -77,6 +77,7 @@ export function installCore() {
       volumes: '',
       networks: '',
       stacks: '',
+      templates: '',
       registries: '',
       users: '',
       teams: '',
@@ -88,6 +89,7 @@ export function installCore() {
       volumes: 1,
       networks: 1,
       stacks: 1,
+      templates: 1,
     },
     sorts: {
       containers: { key: 'name', dir: 'asc' },
@@ -95,6 +97,7 @@ export function installCore() {
       volumes: { key: 'name', dir: 'asc' },
       networks: { key: 'name', dir: 'asc' },
       stacks: { key: 'name', dir: 'asc' },
+      templates: { key: 'title', dir: 'asc' },
     },
     pageSize: bag.readPageSize(),
     theme: bag.readTheme(),
@@ -719,6 +722,17 @@ export function installCore() {
       else if (bag.state.route === 'stacks' || bag.state.route === 'stacks/new') await bag.viewStacks();
       else if (bag.state.route.startsWith('stacks/')) {
         await bag.viewStackDetail(bag.state.route.split('/')[1]);
+      }
+      else if (bag.state.route === 'templates' || bag.state.route === 'templates/new') await bag.viewTemplates();
+      else if (bag.state.route.startsWith('templates/')) {
+        const tid = bag.state.route.split('/')[1];
+        const sub = bag.state.route.split('/')[2];
+        if (sub === 'edit') await bag.showTemplateEditor(tid);
+        else {
+          await bag.viewTemplateDetail(tid);
+          // Deep-link legacy : ouvrir le modal après la fiche (hash normalisé dans openDeployTemplate).
+          if (sub === 'deploy') await bag.openDeployTemplate(tid);
+        }
       }
       else if (bag.state.route === 'activity') await bag.viewActivity();
       else if (bag.state.route === 'nodes') {

@@ -1,10 +1,10 @@
 # WharfMaster
 
-**WharfMaster** est une interface web de gestion Docker : conteneurs, images, volumes, réseaux, stacks Compose et registres — avec **équipes**, **ACL par nœud**, **SSO Active Directory**, **scheduler**, **CVE Trivy** (scan auto Images), **volumes bind**, **métriques conteneur**, pack agent ZIP, et une API compatible Portainer CE.
+**WharfMaster** est une interface web de gestion Docker : conteneurs, images, volumes, réseaux, stacks Compose, **templates** et registres — avec **équipes**, **ACL par nœud**, **SSO Active Directory**, **scheduler**, **CVE Trivy** (scan auto Images), **volumes bind**, **métriques conteneur**, pack agent ZIP, et une API compatible Portainer CE.
 
 | | |
 |---|---|
-| **Version** | 2.4.0 |
+| **Version** | 2.6.0 |
 | **Console** | `/app` |
 | **API** | `/api` |
 | **DocumentRoot** | `public/` uniquement |
@@ -78,6 +78,7 @@ npm install && npm run build   # régénère public/assets/js/app.js
 - **Conteneurs** — CRUD, logs / console / inspect, charge CPU·RAM (icônes), métriques historiques navigables, topologie réseau+volumes, actions grisées selon l’état, MàJ image en un clic
 - **Images** — Hub / local, pull, build, **pastilles CVE** auto (Trivy, cache 24 h, conservation si scan KO)
 - **Volumes** — named + binds (sync Compose + découverte admin), explorateur de fichiers
+- **Templates Compose** — catalogue privé / partagé / public, variables `[[user]]` `[[randompassword]]` `[[inc]]` + champs à remplir, déploiement vers stack, enregistrement depuis une stack
 - **Réseaux & stacks Compose** — YAML + `.env`, conteneurs liés + topologie, schedules, pastille MàJ **cliquable** (pull + redeploy), multi-nœud
 - **Profil** — avatar → compte, mot de passe, **clés API** personnelles (droits = ceux de l’utilisateur)
 - **Partages** — stack / conteneur / volume / réseau entre utilisateurs (cascade stack → Compose)
@@ -337,7 +338,7 @@ export DOCKER_BIN=/usr/bin/docker
 export COMPOSE_BIN=/usr/local/bin/docker-compose
 export DOCKER_API_VERSION=v1.45
 export WM_MASTER_KEY='…'   # chiffrement registres (sinon dérivé de jwt.secret)
-export WHARFMASTER_AGENT_IMAGE=ghcr.io/mike37510/wharfmaster-agent:2.4.0
+export WHARFMASTER_AGENT_IMAGE=ghcr.io/mike37510/wharfmaster-agent:2.6.0
 ```
 
 ### Backup / restauration

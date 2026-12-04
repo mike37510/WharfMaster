@@ -49,6 +49,7 @@ export function install() {
       ['volumes', 'Volumes'],
       ['images', 'Images'],
       ['networks', 'Réseaux'],
+      ['templates', 'Templates'],
       ['activity', 'Journaux'],
       ['settings', 'Paramètres'],
     ];
@@ -552,7 +553,7 @@ export function install() {
     disabled = false,
     modal, name, running, del, reset, elId, label,
     editTeam, delTeam, delAcl, scanImg, runSched, delSched,
-    statsId, shareType, shareKey, extraClass = '',
+    statsId, shareType, shareKey, deployTpl, duplicateTpl, extraClass = '',
   }) {
     const withLabel = !!(label && String(label).trim());
     const isDisabled = !!disabled && tag === 'button';
@@ -582,6 +583,8 @@ export function install() {
       statsId != null ? `data-stats-id="${bag.esc(statsId)}"` : '',
       shareType != null ? `data-share-type="${bag.esc(shareType)}"` : '',
       shareKey != null ? `data-share-key="${bag.esc(shareKey)}"` : '',
+      deployTpl != null ? `data-deploy-tpl="${bag.esc(deployTpl)}"` : '',
+      duplicateTpl != null ? `data-duplicate-tpl="${bag.esc(duplicateTpl)}"` : '',
       tag === 'button' ? 'type="button"' : '',
       isDisabled ? 'disabled aria-disabled="true"' : '',
     ].filter(Boolean).join(' ');
@@ -651,6 +654,7 @@ export function install() {
     const icons = {
       dashboard: '<svg viewBox="0 0 16 16"><path d="M1 1h6v6H1V1zm8 0h6v6H9V1zM1 9h6v6H1V9zm8 0h6v6H9V9z"/></svg>',
       stacks: '<svg viewBox="0 0 16 16"><path d="M0 4l8-3 8 3-8 3L0 4zm0 4l8 3 8-3v2l-8 3-8-3V8zm0 4l8 3 8-3v2l-8 3-8-3v-2z"/></svg>',
+      templates: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 2.5h7.5L13 5v8.5H3V2.5z"/><path d="M10.5 2.5V5H13"/><path d="M5.5 8h5M5.5 10.5h5M5.5 13h3"/><path d="M11.5 11.5l1.2 1.2 2-2.2"/></svg>',
       /* Mockup-style resource icons (cube / picture / cylinder / nodes) */
       containers: '<svg viewBox="0 0 24 24" fill="none"><path d="M12 3.2L20 7.4v9.2L12 20.8 4 16.6V7.4L12 3.2z" fill="currentColor" opacity=".22"/><path d="M12 3.2L20 7.4v9.2L12 20.8 4 16.6V7.4L12 3.2z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M12 12.2L20 7.4M12 12.2L4 7.4M12 12.2V20.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
       images: '<svg viewBox="0 0 24 24" fill="none"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5" fill="currentColor" opacity=".2" stroke="currentColor" stroke-width="1.6"/><circle cx="9" cy="10" r="2" fill="currentColor"/><path d="M4.5 16.5l4.2-4.2a1.4 1.4 0 012 0L14 16l2.2-2.2a1.4 1.4 0 012 0l1.3 1.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
@@ -1036,8 +1040,15 @@ export function install() {
     });
     const backdrop = host.querySelector('.modal-backdrop');
     if (backdrop) {
+      // Fermer seulement si le geste a commencé ET fini sur le fond —
+      // sinon un glissé hors du dialogue (sélection / clic champ) ferme le modal.
+      let pressOnBackdrop = false;
+      backdrop.addEventListener('pointerdown', (e) => {
+        pressOnBackdrop = e.target === backdrop;
+      });
       backdrop.addEventListener('click', (e) => {
-        if (e.target === backdrop) bag.closeAppModal();
+        if (pressOnBackdrop && e.target === backdrop) bag.closeAppModal();
+        pressOnBackdrop = false;
       });
     }
     host.querySelectorAll('.modal-workspace').forEach((modal) => bag.enableWorkspaceModalResize(modal));

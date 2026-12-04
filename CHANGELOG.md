@@ -2,7 +2,56 @@
 
 Toutes les dates sont en UTC+1.
 
-## Unreleased
+## [2.6.0] — 2026-12-04
+
+### Ajouté
+- Aide intégrée: modales contextuelles sur stacks, templates (variables) et sauvegarde/reprise
+- Templates: historique de versions avec restauration, duplication visible, aperçu rendu des variables, retour liste après duplication+enregistrement
+- Sauvegardes: analyse guidée d’un backup ZIP avant restauration avec lecture du manifeste et checklist `RESTORE.md`
+
+### Changé
+- Isolation multi-user : plus d’injection de labels `dockermanager.owner*` — ownership des conteneurs / volumes / réseaux / images en **base SQLite** (`docker_resource_owners`) ; stacks via `created_by` + label Compose `com.docker.compose.project` ; migration automatique des anciens labels à la première liste
+- **Tableau de bord** : compteurs Conteneurs / Images / Volumes / Réseaux limités aux ressources du **user connecté** (`scope=mine`, y compris pour un admin) ; séries métriques / sparklines scopées par user (`ep:N:u:ID`)
+- Vues Conteneurs / Images / Volumes / Réseaux: listes, compteurs et recherches alignés sur le scope du user connecté
+- Navigation: entrée `Templates` déplacée sous `Réseaux`
+
+### Corrigé
+- Console : `console-ws` relancé s’il tombe (sinon Apache répond **503** / erreur WebSocket) ; message vide Stacks si mauvais nœud
+- Templates: validation plus pédagogique sur YAML/variables manquantes ou non utilisées ; duplication via `iconBtn` (`data-duplicate-tpl`)
+- Paramètres backup: sélecteur de fichier ZIP stylé (plus d’input natif brut)
+
+### Compatibilité
+- Image / tag agent par défaut : **`wharfmaster-agent:2.6.0`**
+
+## [2.5.1] — 2026-12-04
+
+### Ajouté
+- Templates : modal **Visibilité** en 3 modes exclusifs — aucun partage / toute l’infra / users & équipes
+- Templates : case « toute l’infra » aussi à la création ; défaut = **privé**
+
+### Changé
+- Déploiement template : ouverture du modal sans hash `#…/deploy` (évite les fermetures intempestives liées à `route()`)
+- Variables port : défaut forcé à **`0`** (API, UI déploiement, édition)
+
+### Corrigé
+- Modal app : clic fond ne ferme plus si le geste a commencé dans le dialogue (glissé / saisie)
+- Pin ports éphémères : plus de guillemet en trop (`"32773:3306""`) qui cassait le YAML
+- Badge / liste templates actualisés immédiatement après changement de visibilité (sans F5)
+
+### Compatibilité
+- Image / tag agent par défaut : **`wharfmaster-agent:2.5.1`**
+
+## [2.5.0] — 2026-12-04
+
+### Ajouté
+- **Templates Compose** : catalogue `#templates` — CRUD, slug/titre/description obligatoires, auteur toujours affiché
+- Visibilité **privé / partagé (user ou équipe) / public** ; déploiement `POST /api/templates/{id}/deploy` → stack avec `FromAppTemplate`
+- Variables dynamiques `[[user]]` `[[username]]` `[[userid]]` `[[uuid]]` `[[date]]` `[[timestamp]]` `[[randompassword(:N)]]` `[[inc(:ns)]]` + schéma de champs utilisateur
+- Action stack **Enregistrer comme template**
+- Ports `0` : Docker assigne un port libre, puis WharfMaster le **fige** dans Compose + `.env` — templates **et** stacks (create/update), réponse `PinnedPorts`
+
+### Compatibilité
+- Image / tag agent par défaut : **`wharfmaster-agent:2.5.0`**
 
 ## [2.4.0] — 2026-11-16
 

@@ -520,6 +520,105 @@ final class SystemController extends BaseController
         }
     }
 
+    /** @param array{id:int,username:string,role:int} $user */
+    public function inspectBackup(Request $request, array $user): Response
+    {
+        if ($err = $this->requireAdmin($user)) {
+            return $err;
+        }
+        if (!class_exists(\ZipArchive::class)) {
+            return Response::error('Extension PHP zip indisponible sur le serveur', 500);
+        }
+        $file = $request->file('backup');
+        if (!$file || (int) ($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+            return Response::error('Fichier backup ZIP requis', 400);
+        }
+        $tmp = (string) ($file['tmp_name'] ?? '');
+        if ($tmp === '' || !is_file($tmp)) {
+            return Response::error('Upload backup invalide', 400);
+        }
+
+        $zip = new \ZipArchive();
+        if ($zip->open($tmp) !== true) {
+            return Response::error('Archive ZIP illisible', 400);
+        }
+        $warnings = [];
+        $errors = [];
+        $entries = [];
+        $manifest = null;
+        $restoreMd = '';
+        $rootPrefix = '';
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            $name = (string) $zip->getNameIndex($i);
+            if ($name === '') {
+                continue;
+            }
+            $entries[] = $name;
+            if ($rootPrefix === '' && str_contains($name, '/')) {
+                $rootPrefix = explode('/', $name, 2)[0] . '/';
+            }
+        }
+        foreach (['MANIFEST.json', 'RESTORE.md', 'database/dockermanager.sqlite'] as $required) {
+            $needle = $rootPrefix . $required;
+            if ($zip->locateName($needle) === false) {
+                $errors[] = 'Entrée manquante: ' . $required;
+            }
+        }
+        $manifestRaw = $rootPrefix !== '' ? $zip->getFromName($rootPrefix . 'MANIFEST.json') : false;
+        if ($manifestRaw === false) {
+            $manifestRaw = $zip->getFromName('MANIFEST.json');
+        }
+        if ($manifestRaw !== false) {
+            $decoded = json_decode((string) $manifestRaw, true);
+            if (is_array($decoded)) {
+                $manifest = $decoded;
+            } else {
+                $errors[] = 'MANIFEST.json invalide';
+            }
+        }
+        $restoreRaw = $rootPrefix !== '' ? $zip->getFromName($rootPrefix . 'RESTORE.md') : false;
+        if ($restoreRaw === false) {
+            $restoreRaw = $zip->getFromName('RESTORE.md');
+        }
+        if ($restoreRaw !== false) {
+            $restoreMd = (string) $restoreRaw;
+        }
+        $zip->close();
+
+        if ($manifest) {
+            $contents = is_array($manifest['contents'] ?? null) ? $manifest['contents'] : [];
+            if (!in_array('database/dockermanager.sqlite', $contents, true)) {
+                $warnings[] = 'Le manifeste ne liste pas explicitement la base SQLite.';
+            }
+            if (!str_contains(implode("\n", $entries), '/compose/')) {
+                $warnings[] = 'Aucun dossier compose détecté dans cette archive.';
+            }
+            if (!str_contains(implode("\n", $entries), '/dockerfiles/')) {
+                $warnings[] = 'Aucun dossier dockerfiles détecté dans cette archive.';
+            }
+        }
+
+        $this->audit($user, 'backup.inspect', 'Analyse d’un backup importé', $request, [
+            'filename' => (string) ($file['name'] ?? ''),
+            'size' => (int) ($file['size'] ?? 0),
+            'entries' => count($entries),
+            'errors' => $errors,
+            'warnings' => $warnings,
+        ]);
+
+        return Response::json([
+            'Ok' => $errors === [],
+            'Filename' => (string) ($file['name'] ?? 'backup.zip'),
+            'Size' => (int) ($file['size'] ?? 0),
+            'EntryCount' => count($entries),
+            'Manifest' => $manifest,
+            'Warnings' => $warnings,
+            'Errors' => $errors,
+            'EntriesPreview' => array_slice($entries, 0, 30),
+            'RestoreGuide' => $restoreMd !== '' ? $restoreMd : $this->backupRestoreGuide('import'),
+        ]);
+    }
+
     /**
      * @return list<string> paths added relative to archive root prefix
      */

@@ -99,6 +99,11 @@ export const Api = (() => {
     updateSettings: (payload) =>
       request('/api/settings', { method: 'PUT', body: JSON.stringify(payload) }),
     diagnostics: () => request('/api/system/diagnostics'),
+    inspectBackup: (file) => {
+      const fd = new FormData();
+      fd.append('backup', file);
+      return request('/api/backup/inspect', { method: 'POST', body: fd });
+    },
     /** Full ZIP backup (admin). Triggers browser download. */
     downloadBackup: async (format = 'zip') => {
       const q = format && format !== 'zip' ? `?format=${encodeURIComponent(format)}` : '';
@@ -374,6 +379,32 @@ export const Api = (() => {
         method: 'POST',
         body: JSON.stringify({ Name, StackFileContent, Env, PullImages: !!PullImages }),
       }),
+    templates: (filter = '') =>
+      request(`/api/templates${filter ? `?filter=${encodeURIComponent(filter)}` : ''}`),
+    template: (id) => request(`/api/templates/${id}`),
+    templateVersions: (id) => request(`/api/templates/${id}/versions`),
+    createTemplate: (payload) =>
+      request('/api/templates', { method: 'POST', body: JSON.stringify(payload) }),
+    updateTemplate: (id, payload) =>
+      request(`/api/templates/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
+    duplicateTemplate: (id) =>
+      request(`/api/templates/${id}/duplicate`, { method: 'POST', body: '{}' }),
+    restoreTemplateVersion: (id, versionId) =>
+      request(`/api/templates/${id}/versions/${versionId}/restore`, { method: 'POST', body: '{}' }),
+    deleteTemplate: (id) =>
+      request(`/api/templates/${id}`, { method: 'DELETE' }),
+    deployTemplate: (id, payload) => {
+      const ep = payload?.EndpointId || getEndpointId();
+      return request(`/api/templates/${id}/deploy?endpointId=${ep}`, {
+        method: 'POST',
+        body: JSON.stringify(payload || {}),
+      });
+    },
+    templateShares: (id) => request(`/api/templates/${id}/shares`),
+    createTemplateShare: (id, payload) =>
+      request(`/api/templates/${id}/shares`, { method: 'POST', body: JSON.stringify(payload) }),
+    deleteTemplateShare: (id, shareId) =>
+      request(`/api/templates/${id}/shares/${shareId}`, { method: 'DELETE' }),
     updateStack: (id, StackFileContent, Env = [], PullImages = false) =>
       request(`/api/stacks/${id}?endpointId=${getEndpointId()}`, {
         method: 'PUT',
