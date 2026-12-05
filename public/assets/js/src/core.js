@@ -734,6 +734,7 @@ export function installCore() {
         }
       }
       else if (bag.state.route === 'networks') await bag.viewNetworks();
+      else if (bag.state.route === 'topology') await bag.viewTopology();
       else if (bag.state.route === 'stacks' || bag.state.route === 'stacks/new') await bag.viewStacks();
       else if (bag.state.route.startsWith('stacks/')) {
         await bag.viewStackDetail(bag.state.route.split('/')[1]);

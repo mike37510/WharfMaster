@@ -336,18 +336,26 @@ export function install() {
     </div>`;
   };
 
+
   bag.bindNetworkSchemaClicks = function bindNetworkSchemaClicks(root, opts = {}) {
     const el = root || bag.root;
     if (!el) return;
     el.querySelectorAll('[data-go-container]').forEach((btn) => {
       if (btn.dataset.schemaBound === '1') return;
       btn.dataset.schemaBound = '1';
-      btn.addEventListener('click', () => {
-        const id = btn.dataset.goContainer;
+      const go = () => {
+        const id = btn.getAttribute('data-go-container') || btn.dataset.goContainer;
         if (!id) return;
         if (typeof opts.beforeNavigate === 'function') opts.beforeNavigate();
         if (opts.closeModal) bag.closeAppModal();
         location.hash = `#containers/${id}`;
+      };
+      btn.addEventListener('click', go);
+      btn.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          go();
+        }
       });
     });
   };
@@ -460,7 +468,7 @@ export function install() {
             </div>
             <button type="button" class="icon-btn" data-close-modal title="Fermer" aria-label="Fermer">✕</button>
           </div>
-          ${bag.renderNetworkSchemaHtml(net, list)}
+          ${bag.renderNetworkSchemaHtml(net, list, { showMounts: false })}
           <div class="section-title" style="margin-top:16px">Détail</div>
           <div class="table-wrap" style="margin:0">
             <table class="data">

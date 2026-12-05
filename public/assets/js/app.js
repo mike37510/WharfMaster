@@ -25,6 +25,40 @@
     function isAllEndpoints() {
       return getEndpointId() === 0;
     }
+    async function downloadBinary(url, fallbackName, accept) {
+      const headers = { Accept: accept || "application/zip" };
+      const token = getToken();
+      if (token) headers.Authorization = "Bearer " + token;
+      const res = await fetch(url, { headers });
+      if (!res.ok) {
+        let msg = res.statusText;
+        try {
+          const data = await res.json();
+          if (data && data.message) msg = data.message;
+        } catch (_) {
+          try {
+            msg = await res.text() || msg;
+          } catch (__) {
+          }
+        }
+        const err = new Error(msg || "T\xE9l\xE9chargement impossible");
+        err.status = res.status;
+        throw err;
+      }
+      const blob = await res.blob();
+      const cd = res.headers.get("Content-Disposition") || "";
+      const m = cd.match(/filename="?([^";]+)"?/i);
+      const filename = m && m[1] || fallbackName;
+      const objectUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = objectUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 2e3);
+      return { filename, size: blob.size };
+    }
     async function request(path, options = {}) {
       const headers = Object.assign({ Accept: "application/json" }, options.headers || {});
       const token = getToken();
@@ -96,47 +130,41 @@
       settings: () => request("/api/settings"),
       updateSettings: (payload) => request("/api/settings", { method: "PUT", body: JSON.stringify(payload) }),
       diagnostics: () => request("/api/system/diagnostics"),
+      /** Aggregated infra graph (endpoints, stacks, networks, containers, links). */
+      topology: (opts = {}) => {
+        const q = new URLSearchParams();
+        if (opts.endpointId != null && Number(opts.endpointId) > 0) {
+          q.set("endpointId", String(opts.endpointId));
+        }
+        if (opts.scope) q.set("scope", String(opts.scope));
+        if (opts.includeStopped === false || opts.includeStopped === 0 || opts.includeStopped === "0") {
+          q.set("includeStopped", "0");
+        }
+        const qs = q.toString();
+        return request(`/api/topology${qs ? `?${qs}` : ""}`);
+      },
       inspectBackup: (file) => {
         const fd = new FormData();
         fd.append("backup", file);
         return request("/api/backup/inspect", { method: "POST", body: fd });
       },
+      listStoredBackups: () => request("/api/backups"),
+      createStoredBackup: () => request("/api/backups", { method: "POST", body: "{}" }),
+      deleteStoredBackup: (id) => request(`/api/backups/${encodeURIComponent(id)}`, { method: "DELETE" }),
+      inspectStoredBackup: (id) => request(`/api/backups/${encodeURIComponent(id)}/inspect`, { method: "POST", body: "{}" }),
+      prepareStoredRestore: (id) => request(`/api/backups/${encodeURIComponent(id)}/prepare-restore`, { method: "POST", body: "{}" }),
       /** Full ZIP backup (admin). Triggers browser download. */
       downloadBackup: async (format = "zip") => {
         const q = format && format !== "zip" ? `?format=${encodeURIComponent(format)}` : "";
-        const headers = { Accept: format === "sqlite" ? "application/x-sqlite3" : "application/zip" };
-        const token = getToken();
-        if (token) headers.Authorization = "Bearer " + token;
-        const res = await fetch(`/api/backup${q}`, { headers });
-        if (!res.ok) {
-          let msg = res.statusText;
-          try {
-            const data = await res.json();
-            if (data && data.message) msg = data.message;
-          } catch (_) {
-            try {
-              msg = await res.text() || msg;
-            } catch (__) {
-            }
-          }
-          const err = new Error(msg || "Backup impossible");
-          err.status = res.status;
-          throw err;
-        }
-        const blob = await res.blob();
-        const cd = res.headers.get("Content-Disposition") || "";
-        const m = cd.match(/filename="?([^";]+)"?/i);
-        const filename = m && m[1] || `wharfmaster-backup.${format === "sqlite" ? "sqlite" : "zip"}`;
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = filename;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 2e3);
-        return { filename, size: blob.size };
+        const accept = format === "sqlite" ? "application/x-sqlite3" : "application/zip";
+        const fallback = `wharfmaster-backup.${format === "sqlite" ? "sqlite" : "zip"}`;
+        return downloadBinary(`/api/backup${q}`, fallback, accept);
       },
+      downloadStoredBackup: (id) => downloadBinary(
+        `/api/backups/${encodeURIComponent(id)}/download`,
+        "wharfmaster-backup.zip",
+        "application/zip"
+      ),
       users: () => request("/api/users"),
       usersDirectory: () => request("/api/users/directory"),
       createUser: (Username, Password, Role = 2) => request("/api/users", { method: "POST", body: JSON.stringify({ Username, Password, Role }) }),
@@ -1149,6 +1177,7 @@
             await bag.viewVolumeBrowse(name);
           }
         } else if (bag.state.route === "networks") await bag.viewNetworks();
+        else if (bag.state.route === "topology") await bag.viewTopology();
         else if (bag.state.route === "stacks" || bag.state.route === "stacks/new") await bag.viewStacks();
         else if (bag.state.route.startsWith("stacks/")) {
           await bag.viewStackDetail(bag.state.route.split("/")[1]);
@@ -2246,6 +2275,7 @@
       if (r.startsWith("images")) return "images";
       if (r.startsWith("volumes")) return "volumes";
       if (r.startsWith("networks")) return "networks";
+      if (r.startsWith("topology")) return "topology";
       if (r.startsWith("stacks")) return "stacks";
       if (r.startsWith("templates")) return "templates";
       if (r.startsWith("activity")) return "activity";
@@ -2316,6 +2346,16 @@
           ],
           tips: ["Attacher un conteneur \xE0 un r\xE9seau se fait aussi depuis la fiche conteneur."]
         },
+        topology: {
+          title: "Aide topologie",
+          sub: "Graphe global de l\u2019infra",
+          rows: [
+            ["Source", "Donn\xE9es via GET /api/topology (n\u0153uds, stacks, r\xE9seaux, conteneurs)."],
+            ["D\xE9plier", "Double-clic (ou panneau lat\xE9ral) pour ouvrir / fermer un n\u0153ud."],
+            ["Navigation", "Glisser pour d\xE9placer, molette pour zoomer."]
+          ],
+          tips: ["Scope personnel force le filtre m\xEAme pour un admin.", "Les conteneurs hors stack apparaissent sous leurs r\xE9seaux."]
+        },
         stacks: {
           title: "Aide stacks Compose",
           sub: "D\xE9ploiement, planification et export",
@@ -2358,7 +2398,7 @@
             ["M\xE9triques", "Fen\xEAtre des courbes + r\xE9tention SQLite."],
             ["Backup", "Export ZIP / SQLite + analyse d\u2019archive avant restauration."]
           ],
-          tips: ["Le backup contient secrets JWT et donn\xE9es \u2014 conservez-le hors serveur.", "L\u2019analyse ZIP ne restaure rien automatiquement."]
+          tips: ["Cr\xE9er et conserver garde les 10 derniers ZIP sur le serveur.", "Pr\xE9parer restauration = staging + checklist, sans \xE9craser SQLite/JWT en live."]
         },
         "settings-auth": {
           title: "Aide authentification",
@@ -2520,6 +2560,7 @@
         ["volumes", "Volumes"],
         ["images", "Images"],
         ["networks", "R\xE9seaux"],
+        ["topology", "Topologie"],
         ["templates", "Templates"],
         ["activity", "Journaux"],
         ["settings", "Param\xE8tres"]
@@ -3071,6 +3112,7 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
         images: '<svg viewBox="0 0 24 24" fill="none"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5" fill="currentColor" opacity=".2" stroke="currentColor" stroke-width="1.6"/><circle cx="9" cy="10" r="2" fill="currentColor"/><path d="M4.5 16.5l4.2-4.2a1.4 1.4 0 012 0L14 16l2.2-2.2a1.4 1.4 0 012 0l1.3 1.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
         volumes: '<svg viewBox="0 0 24 24" fill="none"><ellipse cx="12" cy="6.5" rx="6.5" ry="2.6" fill="currentColor" opacity=".25" stroke="currentColor" stroke-width="1.6"/><path d="M5.5 6.5v11c0 1.4 2.9 2.6 6.5 2.6s6.5-1.2 6.5-2.6v-11" stroke="currentColor" stroke-width="1.6"/><ellipse cx="12" cy="12" rx="6.5" ry="2.6" stroke="currentColor" stroke-width="1.4" opacity=".7"/><ellipse cx="12" cy="17.5" rx="6.5" ry="2.6" stroke="currentColor" stroke-width="1.4" opacity=".55"/></svg>',
         networks: '<svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="6.5" r="2.6" fill="currentColor" opacity=".25" stroke="currentColor" stroke-width="1.6"/><circle cx="6.2" cy="16.8" r="2.6" fill="currentColor" opacity=".25" stroke="currentColor" stroke-width="1.6"/><circle cx="17.8" cy="16.8" r="2.6" fill="currentColor" opacity=".25" stroke="currentColor" stroke-width="1.6"/><path d="M10.2 8.4L7.6 14.4M13.8 8.4l2.6 6M8.8 16.8h6.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
+        topology: '<svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="2.4" fill="currentColor"/><circle cx="5" cy="7" r="2" fill="currentColor" opacity=".85"/><circle cx="19" cy="7" r="2" fill="currentColor" opacity=".85"/><circle cx="5" cy="17" r="2" fill="currentColor" opacity=".85"/><circle cx="19" cy="17" r="2" fill="currentColor" opacity=".85"/><path d="M7 7.8L10.2 10.6M17 7.8l-3.2 2.8M7 16.2l3.2-2.8M17 16.2l-3.2-2.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>',
         settings: '<svg viewBox="0 0 16 16"><path d="M6.5 1h3l.4 2.1a5 5 0 011.4.8L13.5 3l1.5 2.6-1.7 1.2a5 5 0 010 1.6l1.7 1.2L13.5 13l-2.2-.9a5 5 0 01-1.4.8L9.5 15h-3l-.4-2.1a5 5 0 01-1.4-.8L2.5 13 1 10.4l1.7-1.2a5 5 0 010-1.6L1 6.4 2.5 3.8l2.2.9a5 5 0 011.4-.8L6.5 1zM8 6a2 2 0 100 4 2 2 0 000-4z"/></svg>',
         users: '<svg viewBox="0 0 16 16"><path d="M8 8a3 3 0 100-6 3 3 0 000 6zm-5 6v-1a4 4 0 014-4h2a4 4 0 014 4v1H3zm10-7a2 2 0 100-4 2 2 0 000 4zm1 7v-1a4.9 4.9 0 00-1.5-3.5A4 4 0 0115 13v1h-1z"/></svg>',
         teams: '<svg viewBox="0 0 16 16"><path d="M8 8a3 3 0 100-6 3 3 0 000 6zm-5 6v-1a4 4 0 014-4h2a4 4 0 014 4v1H3zm10-7a2 2 0 100-4 2 2 0 000 4zm1 7v-1a4.9 4.9 0 00-1.5-3.5A4 4 0 0115 13v1h-1z"/><path d="M1 5.5A1.5 1.5 0 012.5 4h1a.5.5 0 010 1h-1a.5.5 0 00-.5.5v1a.5.5 0 01-1 0v-1z"/></svg>',
@@ -8113,12 +8155,19 @@ ${tip}`;
       el.querySelectorAll("[data-go-container]").forEach((btn) => {
         if (btn.dataset.schemaBound === "1") return;
         btn.dataset.schemaBound = "1";
-        btn.addEventListener("click", () => {
-          const id = btn.dataset.goContainer;
+        const go = () => {
+          const id = btn.getAttribute("data-go-container") || btn.dataset.goContainer;
           if (!id) return;
           if (typeof opts.beforeNavigate === "function") opts.beforeNavigate();
           if (opts.closeModal) bag.closeAppModal();
           location.hash = `#containers/${id}`;
+        };
+        btn.addEventListener("click", go);
+        btn.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter" || ev.key === " ") {
+            ev.preventDefault();
+            go();
+          }
         });
       });
     };
@@ -8218,7 +8267,7 @@ ${tip}`;
             </div>
             <button type="button" class="icon-btn" data-close-modal title="Fermer" aria-label="Fermer">\u2715</button>
           </div>
-          ${bag.renderNetworkSchemaHtml(net, list)}
+          ${bag.renderNetworkSchemaHtml(net, list, { showMounts: false })}
           <div class="section-title" style="margin-top:16px">D\xE9tail</div>
           <div class="table-wrap" style="margin:0">
             <table class="data">
@@ -8239,8 +8288,1111 @@ ${tip}`;
     };
   }
 
-  // public/assets/js/src/views/stacks.js
+  // public/assets/js/src/views/topology.js
   function install10() {
+    if (!bag.state.topoUi) {
+      bag.state.topoUi = {
+        expanded: /* @__PURE__ */ new Set(["root"]),
+        includeStopped: true,
+        scopeMine: false,
+        selected: null,
+        cam: { ox: 0, oy: 0, k: 1 },
+        positions: /* @__PURE__ */ new Map(),
+        filters: {
+          stacks: true,
+          orphans: true,
+          networks: true,
+          volumes: true,
+          containers: true
+        },
+        query: ""
+      };
+    }
+    if (!bag.state.topoUi.filters) {
+      bag.state.topoUi.filters = {
+        stacks: true,
+        orphans: true,
+        networks: true,
+        volumes: true,
+        containers: true
+      };
+    }
+    if (typeof bag.state.topoUi.query !== "string") bag.state.topoUi.query = "";
+    const PHYS = {
+      springStrength: 0.06,
+      friction: 0.86,
+      centerPull: 4e-4,
+      repelPad: 36
+    };
+    const TYPE_R = {
+      root: 22,
+      endpoint: 16,
+      folder: 14,
+      stack: 12,
+      network: 12,
+      volume: 11,
+      container: 9
+    };
+    const TYPE_COLOR = {
+      root: "#3b82f6",
+      endpoint: "#14b8a6",
+      folder: "#64748b",
+      stack: "#8b5cf6",
+      network: "#0ea5e9",
+      volume: "#f59e0b",
+      container: "#22c55e"
+    };
+    bag.viewTopology = async function viewTopology() {
+      const ui = bag.state.topoUi;
+      bag.stopTopologySim?.();
+      bag.root.innerHTML = bag.shell("Topologie", `
+      ${bag.pageHeader("Topologie infra")}
+      <p class="muted" style="margin:0 0 12px">
+        Graphe force (API <code>/api/topology</code>) \u2014 clic s\xE9lection, double-clic d\xE9plier, molette zoom, fond pan, drag n\u0153ud.
+      </p>
+      <div class="topo-global-toolbar">
+        <label class="topo-check"><input type="checkbox" id="topo-scope-mine" ${ui.scopeMine ? "checked" : ""}> Scope personnel</label>
+        <label class="topo-check"><input type="checkbox" id="topo-stopped" ${ui.includeStopped ? "checked" : ""}> Inclure arr\xEAt\xE9s</label>
+        <button type="button" class="btn btn-sm" id="topo-expand-all">Tout d\xE9plier</button>
+        <button type="button" class="btn btn-sm" id="topo-collapse">Replier</button>
+        <button type="button" class="btn btn-sm" id="topo-fit">Recadrer</button>
+        <span class="muted mono" id="topo-meta" style="font-size:12px;margin-left:auto"></span>
+      </div>
+      <div class="topo-filter-bar" id="topo-filters">
+        <input type="search" class="topo-filter-search" id="topo-query" placeholder="Filtrer par nom\u2026" value="${bag.esc(ui.query || "")}" autocomplete="off">
+        <div class="topo-filter-chips" role="group" aria-label="Types visibles">
+          ${[
+        ["stacks", "Stacks", TYPE_COLOR.stack],
+        ["orphans", "Hors stack", TYPE_COLOR.container],
+        ["networks", "R\xE9seaux", TYPE_COLOR.network],
+        ["volumes", "Volumes", TYPE_COLOR.volume],
+        ["containers", "Conteneurs", "#16a34a"]
+      ].map(([key, label, color]) => `
+            <label class="topo-filter-chip ${ui.filters[key] ? "is-on" : ""}" style="--chip:${color}">
+              <input type="checkbox" data-topo-filter="${key}" ${ui.filters[key] ? "checked" : ""}>
+              <span>${label}</span>
+            </label>`).join("")}
+        </div>
+      </div>
+      <div class="topo-global-layout">
+        <div class="topo-global-stage" id="topo-stage">
+          <div class="muted" style="padding:24px">Chargement du graphe\u2026</div>
+        </div>
+        <aside class="topo-global-side" id="topo-side">
+          <div class="muted">S\xE9lectionnez un n\u0153ud</div>
+        </aside>
+      </div>
+    `, { subtitle: "Graphe neuronal multi-n\u0153uds" });
+      document.getElementById("refresh")?.addEventListener("click", () => bag.viewTopology());
+      bag.bindPageHelp?.();
+      const load = async () => {
+        ui.scopeMine = !!document.getElementById("topo-scope-mine")?.checked;
+        ui.includeStopped = !!document.getElementById("topo-stopped")?.checked;
+        const stage = document.getElementById("topo-stage");
+        const meta = document.getElementById("topo-meta");
+        if (stage) stage.innerHTML = `<div class="muted" style="padding:24px">Chargement\u2026</div>`;
+        try {
+          const data = await bag.Api.topology({
+            scope: ui.scopeMine ? "mine" : void 0,
+            includeStopped: ui.includeStopped
+          });
+          bag.state.topoData = data;
+          if (meta) {
+            meta.textContent = `${(data.endpoints || []).length} n\u0153uds \xB7 ${(data.stacks || []).length} stacks \xB7 ${(data.networks || []).length} r\xE9seaux \xB7 ${(data.volumes || []).length} vol \xB7 ${(data.containers || []).length} ctr`;
+          }
+          bag.renderTopologyGraph(data);
+        } catch (err) {
+          if (stage) stage.innerHTML = `<div class="error-box">${bag.esc(err.message || "Topologie indisponible")}</div>`;
+        }
+      };
+      document.getElementById("topo-scope-mine")?.addEventListener("change", load);
+      document.getElementById("topo-stopped")?.addEventListener("change", load);
+      document.getElementById("topo-expand-all")?.addEventListener("click", () => {
+        const d = bag.state.topoData;
+        if (!d) return;
+        ui.expanded = /* @__PURE__ */ new Set(["root"]);
+        (d.endpoints || []).forEach((e) => ui.expanded.add(`e:${e.id}`));
+        bag.renderTopologyGraph(d);
+      });
+      document.getElementById("topo-collapse")?.addEventListener("click", () => {
+        ui.expanded = /* @__PURE__ */ new Set(["root"]);
+        const d = bag.state.topoData;
+        if (d) bag.renderTopologyGraph(d);
+      });
+      document.getElementById("topo-fit")?.addEventListener("click", () => {
+        bag.fitTopologyCamera?.();
+      });
+      const applyLocalFilters = () => {
+        const d = bag.state.topoData;
+        if (d) bag.renderTopologyGraph(d);
+      };
+      document.querySelectorAll("[data-topo-filter]").forEach((el) => {
+        el.addEventListener("change", () => {
+          const key = el.getAttribute("data-topo-filter");
+          if (!key || !(key in ui.filters)) return;
+          ui.filters[key] = !!el.checked;
+          el.closest(".topo-filter-chip")?.classList.toggle("is-on", ui.filters[key]);
+          applyLocalFilters();
+        });
+      });
+      let qTimer = 0;
+      document.getElementById("topo-query")?.addEventListener("input", (ev) => {
+        const val = String(ev.target?.value || "");
+        clearTimeout(qTimer);
+        qTimer = setTimeout(() => {
+          ui.query = val;
+          applyLocalFilters();
+        }, 120);
+      });
+      await load();
+    };
+    bag.buildTopologyGraphModel = function buildTopologyGraphModel(data) {
+      const ui = bag.state.topoUi;
+      const f = ui.filters || {};
+      const q = String(ui.query || "").trim().toLowerCase();
+      const matchQ = (name) => !q || String(name || "").toLowerCase().includes(q);
+      const endpoints = Array.isArray(data?.endpoints) ? data.endpoints : [];
+      const stacks = Array.isArray(data?.stacks) ? data.stacks : [];
+      const networks = Array.isArray(data?.networks) ? data.networks : [];
+      const volumes = Array.isArray(data?.volumes) ? data.volumes : [];
+      const containers = Array.isArray(data?.containers) ? data.containers : [];
+      const linksRaw = Array.isArray(data?.links) ? data.links : [];
+      const stacksByEp = /* @__PURE__ */ new Map();
+      stacks.forEach((s) => {
+        const eid = Number(s.endpointId);
+        if (!stacksByEp.has(eid)) stacksByEp.set(eid, []);
+        stacksByEp.get(eid).push(s);
+      });
+      const netsByEp = /* @__PURE__ */ new Map();
+      networks.forEach((n) => {
+        const eid = Number(n.endpointId);
+        if (!netsByEp.has(eid)) netsByEp.set(eid, []);
+        netsByEp.get(eid).push(n);
+      });
+      const volsByEp = /* @__PURE__ */ new Map();
+      volumes.forEach((v) => {
+        const eid = Number(v.endpointId);
+        if (!volsByEp.has(eid)) volsByEp.set(eid, []);
+        volsByEp.get(eid).push(v);
+      });
+      const ctrByStack = /* @__PURE__ */ new Map();
+      const ctrByNet = /* @__PURE__ */ new Map();
+      const ctrByVol = /* @__PURE__ */ new Map();
+      const orphanByEp = /* @__PURE__ */ new Map();
+      containers.forEach((c) => {
+        let inStack = false;
+        if (c.stackName) {
+          const st = stacks.find((s) => Number(s.endpointId) === Number(c.endpointId) && s.name === c.stackName);
+          if (st) {
+            const key = `s:${st.id}`;
+            if (!ctrByStack.has(key)) ctrByStack.set(key, []);
+            ctrByStack.get(key).push(c);
+            inStack = true;
+          }
+        }
+        if (!inStack) {
+          const eid = Number(c.endpointId);
+          if (!orphanByEp.has(eid)) orphanByEp.set(eid, []);
+          orphanByEp.get(eid).push(c);
+        }
+        (c.networks || []).forEach((cn) => {
+          if (!cn?.id) return;
+          const key = `n:${cn.id}`;
+          if (!ctrByNet.has(key)) ctrByNet.set(key, []);
+          ctrByNet.get(key).push(c);
+        });
+      });
+      linksRaw.forEach((l) => {
+        if (l?.type !== "container_volume") return;
+        const vid = String(l.to || "");
+        const cid = String(l.from || "");
+        if (!vid.startsWith("v:") || !cid.startsWith("c:")) return;
+        if (!ctrByVol.has(vid)) ctrByVol.set(vid, []);
+        const c = containers.find((x) => `c:${x.id}` === cid);
+        if (c) ctrByVol.get(vid).push({ ...c, _mountDest: l.destination || "", _mountRw: l.rw !== false });
+      });
+      const nodes = [];
+      const edges = [];
+      const addNode = (n) => {
+        nodes.push(n);
+      };
+      const addEdge = (from, to, kind) => {
+        edges.push({ from, to, kind });
+      };
+      addNode({
+        id: "root",
+        type: "root",
+        label: "Infra",
+        sub: `${endpoints.length} n\u0153ud${endpoints.length > 1 ? "s" : ""}`,
+        expandable: endpoints.length > 0,
+        childCount: endpoints.length
+      });
+      if (ui.expanded.has("root")) {
+        endpoints.forEach((e) => {
+          const eid = `e:${e.id}`;
+          const showContainers = f.containers !== false;
+          const childStacks = (f.stacks === false ? [] : stacksByEp.get(Number(e.id)) || []).filter((s) => {
+            if (matchQ(s.name)) return true;
+            if (!q || !showContainers) return !q;
+            return (ctrByStack.get(`s:${s.id}`) || []).some((c) => matchQ(c.name));
+          });
+          const childNets = (f.networks === false ? [] : netsByEp.get(Number(e.id)) || []).filter((n) => {
+            if (matchQ(n.name)) return true;
+            if (!q || !showContainers) return !q;
+            return (ctrByNet.get(`n:${n.id}`) || []).some((c) => matchQ(c.name));
+          });
+          const childVols = (f.volumes === false ? [] : volsByEp.get(Number(e.id)) || []).filter((v) => {
+            if (matchQ(v.name)) return true;
+            if (!q || !showContainers) return !q;
+            const vid = v.id || `v:${e.id}:${v.name}`;
+            return (ctrByVol.get(vid) || []).some((c) => matchQ(c.name));
+          });
+          const orphans = (f.orphans === false || !showContainers ? [] : orphanByEp.get(Number(e.id)) || []).filter((c) => matchQ(c.name));
+          const folderCount = (childStacks.length ? 1 : 0) + (childNets.length ? 1 : 0) + (childVols.length ? 1 : 0) + (orphans.length ? 1 : 0);
+          if (q && !matchQ(e.name) && folderCount === 0) return;
+          addNode({
+            id: eid,
+            type: "endpoint",
+            label: e.name || `n\u0153ud ${e.id}`,
+            sub: `${e.kind || "local"} \xB7 ${e.status === 1 ? "up" : "down"}`,
+            status: e.status,
+            raw: e,
+            expandable: folderCount > 0,
+            childCount: folderCount,
+            parent: "root"
+          });
+          addEdge("root", eid, "root_endpoint");
+          if (ui.expanded.has(eid)) {
+            const sfid = `sf:${eid}`;
+            const nfid = `nf:${eid}`;
+            const vfid = `vf:${eid}`;
+            const ofid = `of:${eid}`;
+            if (childStacks.length) {
+              addNode({
+                id: sfid,
+                type: "folder",
+                label: "Stacks",
+                sub: `${childStacks.length}`,
+                expandable: true,
+                childCount: childStacks.length,
+                parent: eid
+              });
+              addEdge(eid, sfid, "endpoint_stack");
+            }
+            if (orphans.length) {
+              addNode({
+                id: ofid,
+                type: "folder",
+                label: "Hors stack",
+                sub: `${orphans.length}`,
+                expandable: true,
+                childCount: orphans.length,
+                parent: eid
+              });
+              addEdge(eid, ofid, "endpoint_orphan");
+            }
+            if (childNets.length) {
+              addNode({
+                id: nfid,
+                type: "folder",
+                label: "R\xE9seaux",
+                sub: `${childNets.length}`,
+                expandable: true,
+                childCount: childNets.length,
+                parent: eid
+              });
+              addEdge(eid, nfid, "endpoint_network");
+            }
+            if (childVols.length) {
+              addNode({
+                id: vfid,
+                type: "folder",
+                label: "Volumes",
+                sub: `${childVols.length}`,
+                expandable: true,
+                childCount: childVols.length,
+                parent: eid
+              });
+              addEdge(eid, vfid, "endpoint_volume");
+            }
+            if (ui.expanded.has(ofid) && showContainers) {
+              orphans.forEach((c) => {
+                const cid = `c:${c.id}`;
+                if (!nodes.some((n) => n.id === cid)) {
+                  addNode({
+                    id: cid,
+                    type: "container",
+                    label: c.name,
+                    sub: `${c.state || "\u2014"}`,
+                    raw: c,
+                    expandable: false,
+                    childCount: 0,
+                    parent: ofid
+                  });
+                }
+                addEdge(ofid, cid, "orphan_container");
+              });
+            }
+            if (ui.expanded.has(sfid)) {
+              childStacks.forEach((s) => {
+                const sid = `s:${s.id}`;
+                const kids = showContainers ? (ctrByStack.get(sid) || []).filter((c) => matchQ(c.name) || matchQ(s.name)) : [];
+                addNode({
+                  id: sid,
+                  type: "stack",
+                  label: s.name,
+                  sub: `${(ctrByStack.get(sid) || []).length} ctr`,
+                  raw: s,
+                  expandable: showContainers && kids.length > 0,
+                  childCount: kids.length,
+                  parent: sfid
+                });
+                addEdge(sfid, sid, "endpoint_stack");
+                if (ui.expanded.has(sid) && showContainers) {
+                  kids.forEach((c) => {
+                    const cid = `c:${c.id}`;
+                    if (!nodes.some((n) => n.id === cid)) {
+                      addNode({
+                        id: cid,
+                        type: "container",
+                        label: c.name,
+                        sub: `${c.state || "\u2014"}`,
+                        raw: c,
+                        expandable: false,
+                        childCount: 0,
+                        parent: sid
+                      });
+                    }
+                    addEdge(sid, cid, "stack_container");
+                  });
+                }
+              });
+            }
+            if (ui.expanded.has(nfid)) {
+              childNets.forEach((n) => {
+                const nid = `n:${n.id}`;
+                const kids = showContainers ? (ctrByNet.get(nid) || []).filter((c) => matchQ(c.name) || matchQ(n.name)) : [];
+                addNode({
+                  id: nid,
+                  type: "network",
+                  label: n.name,
+                  sub: n.driver || "net",
+                  raw: n,
+                  expandable: showContainers && kids.length > 0,
+                  childCount: kids.length,
+                  parent: nfid
+                });
+                addEdge(nfid, nid, "endpoint_network");
+                if (ui.expanded.has(nid) && showContainers) {
+                  kids.forEach((c) => {
+                    const cid = `c:${c.id}`;
+                    if (!nodes.some((x) => x.id === cid)) {
+                      addNode({
+                        id: cid,
+                        type: "container",
+                        label: c.name,
+                        sub: `${c.state || "\u2014"}`,
+                        raw: c,
+                        expandable: false,
+                        childCount: 0,
+                        parent: nid
+                      });
+                    }
+                    addEdge(nid, cid, "container_network");
+                  });
+                }
+              });
+            }
+            if (ui.expanded.has(vfid)) {
+              childVols.forEach((v) => {
+                const vid = v.id || `v:${e.id}:${v.name}`;
+                const kids = showContainers ? (ctrByVol.get(vid) || []).filter((c) => matchQ(c.name) || matchQ(v.name)) : [];
+                addNode({
+                  id: vid,
+                  type: "volume",
+                  label: v.name,
+                  sub: v.driver || "local",
+                  raw: v,
+                  expandable: showContainers && kids.length > 0,
+                  childCount: kids.length,
+                  parent: vfid
+                });
+                addEdge(vfid, vid, "endpoint_volume");
+                if (ui.expanded.has(vid) && showContainers) {
+                  kids.forEach((c) => {
+                    const cid = `c:${c.id}`;
+                    if (!nodes.some((x) => x.id === cid)) {
+                      addNode({
+                        id: cid,
+                        type: "container",
+                        label: c.name,
+                        sub: c._mountDest ? `\u2192 ${c._mountDest}` : `${c.state || "\u2014"}`,
+                        raw: c,
+                        expandable: false,
+                        childCount: 0,
+                        parent: vid
+                      });
+                    }
+                    addEdge(cid, vid, "container_volume");
+                  });
+                }
+              });
+            }
+            const visibleIds = new Set(nodes.map((n) => n.id));
+            linksRaw.forEach((l) => {
+              if (l?.type !== "container_volume") return;
+              const from = String(l.from || "");
+              const to = String(l.to || "");
+              if (visibleIds.has(from) && visibleIds.has(to)) {
+                if (!edges.some((e2) => e2.from === from && e2.to === to && e2.kind === "container_volume")) {
+                  addEdge(from, to, "container_volume");
+                }
+              }
+            });
+          }
+        });
+      }
+      return { nodes, edges };
+    };
+    function idealLink(a, b) {
+      if (a.type === "root" || b.type === "root") return 150;
+      if (a.type === "endpoint" || b.type === "endpoint") return 130;
+      if (a.type === "folder" || b.type === "folder") return 110;
+      if (a.type === "volume" || b.type === "volume") return 100;
+      return 95;
+    }
+    function seedPositions(nodes, edges, w, h, prev) {
+      const cx = 0;
+      const cy = 0;
+      const byParent = /* @__PURE__ */ new Map();
+      nodes.forEach((n) => {
+        if (!n.parent) return;
+        if (!byParent.has(n.parent)) byParent.set(n.parent, []);
+        byParent.get(n.parent).push(n);
+      });
+      const pos = /* @__PURE__ */ new Map();
+      const place = (id, x, y) => {
+        if (prev.has(id)) {
+          const p = prev.get(id);
+          pos.set(id, { x: p.x, y: p.y });
+          return;
+        }
+        pos.set(id, { x, y });
+      };
+      place("root", cx, cy);
+      const walk = (parentId, baseAngle) => {
+        const kids = byParent.get(parentId) || [];
+        if (!kids.length) return;
+        const n = kids.length;
+        const sweep = Math.min(Math.PI * 1.7, Math.max(0.9, n * 0.42));
+        const radius = Math.max(90, 55 + n * 18);
+        const step = n === 1 ? 0 : sweep / (n - 1);
+        const start = baseAngle - sweep / 2;
+        const parent = pos.get(parentId) || { x: 0, y: 0 };
+        kids.forEach((k, i) => {
+          const a = n === 1 ? baseAngle : start + i * step;
+          place(k.id, parent.x + Math.cos(a) * radius, parent.y + Math.sin(a) * radius);
+          walk(k.id, a);
+        });
+      };
+      walk("root", -Math.PI / 2);
+      nodes.forEach((n) => {
+        if (!pos.has(n.id)) pos.set(n.id, { x: (Math.random() - 0.5) * 80, y: (Math.random() - 0.5) * 80 });
+        if (!prev.has(n.id)) {
+          const p = pos.get(n.id);
+          p.x += (Math.random() - 0.5) * 12;
+          p.y += (Math.random() - 0.5) * 12;
+        }
+      });
+      void edges;
+      void w;
+      void h;
+      return pos;
+    }
+    bag.stopTopologySim = function stopTopologySim() {
+      if (bag.state.topoRaf) {
+        cancelAnimationFrame(bag.state.topoRaf);
+        bag.state.topoRaf = 0;
+      }
+    };
+    bag.fitTopologyCamera = function fitTopologyCamera() {
+      const ui = bag.state.topoUi;
+      const sim = bag.state.topoSim;
+      if (!sim?.particles?.length) return;
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      sim.particles.forEach((p) => {
+        minX = Math.min(minX, p.x);
+        maxX = Math.max(maxX, p.x);
+        minY = Math.min(minY, p.y);
+        maxY = Math.max(maxY, p.y);
+      });
+      const pad = 80;
+      const gw = Math.max(40, maxX - minX + pad * 2);
+      const gh = Math.max(40, maxY - minY + pad * 2);
+      const k = Math.min(2.2, Math.max(0.35, Math.min(sim.width / gw, sim.height / gh) * 0.92));
+      ui.cam.k = k;
+      ui.cam.ox = sim.width / 2 - (minX + maxX) / 2 * k;
+      ui.cam.oy = sim.height / 2 - (minY + maxY) / 2 * k;
+    };
+    bag.renderTopologyGraph = function renderTopologyGraph(data) {
+      const stage = document.getElementById("topo-stage");
+      if (!stage) return;
+      bag.stopTopologySim();
+      const ui = bag.state.topoUi;
+      const model = bag.buildTopologyGraphModel(data);
+      const { nodes, edges } = model;
+      const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+      stage.innerHTML = `
+      <div class="topo-canvas-wrap" id="topo-canvas-wrap">
+        <canvas class="topo-neural-canvas" id="topo-canvas"></canvas>
+        <div class="topo-neural-hint muted">molette zoom \xB7 fond pan \xB7 drag n\u0153ud \xB7 double-clic d\xE9plier</div>
+      </div>`;
+      const wrap = stage.querySelector("#topo-canvas-wrap");
+      const canvas = stage.querySelector("#topo-canvas");
+      if (!wrap || !canvas) return;
+      const ctx = canvas.getContext("2d");
+      const resize = () => {
+        const rect = wrap.getBoundingClientRect();
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const w = Math.max(320, Math.floor(rect.width));
+        const h = Math.max(420, Math.floor(rect.height || 520));
+        canvas.width = Math.floor(w * dpr);
+        canvas.height = Math.floor(h * dpr);
+        canvas.style.width = `${w}px`;
+        canvas.style.height = `${h}px`;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        return { w, h };
+      };
+      let { w: width, h: height } = resize();
+      if (!ui.cam.ox && !ui.cam.oy && ui.cam.k === 1) {
+        ui.cam.ox = width / 2;
+        ui.cam.oy = height / 2;
+      }
+      const seeded = seedPositions(nodes, edges, width, height, ui.positions);
+      const particles = nodes.map((n) => {
+        const s = seeded.get(n.id) || { x: 0, y: 0 };
+        return {
+          id: n.id,
+          type: n.type,
+          label: n.label || "",
+          sub: n.sub || "",
+          expandable: !!n.expandable,
+          childCount: n.childCount || 0,
+          status: n.status,
+          raw: n.raw,
+          parent: n.parent,
+          color: TYPE_COLOR[n.type] || "#64748b",
+          radius: TYPE_R[n.type] || 10,
+          x: s.x,
+          y: s.y,
+          vx: 0,
+          vy: 0,
+          isDragging: false
+        };
+      });
+      const byId = new Map(particles.map((p) => [p.id, p]));
+      const links = edges.map((e) => ({ sourceId: e.from, targetId: e.to, kind: e.kind })).filter((l) => byId.has(l.sourceId) && byId.has(l.targetId));
+      const sim = { particles, links, byId, width, height, canvas, ctx, wrap };
+      bag.state.topoSim = sim;
+      const isLight = () => document.documentElement.getAttribute("data-theme") === "light";
+      const screenToWorld = (sx, sy) => ({
+        x: (sx - ui.cam.ox) / ui.cam.k,
+        y: (sy - ui.cam.oy) / ui.cam.k
+      });
+      const zoomAt = (sx, sy, factor) => {
+        const before = screenToWorld(sx, sy);
+        ui.cam.k = Math.min(2.6, Math.max(0.3, ui.cam.k * factor));
+        ui.cam.ox = sx - before.x * ui.cam.k;
+        ui.cam.oy = sy - before.y * ui.cam.k;
+      };
+      const spring = (p1, p2, ideal) => {
+        const dx = p2.x - p1.x;
+        const dy = p2.y - p1.y;
+        const dist = Math.hypot(dx, dy) || 1e-3;
+        const force = (dist - ideal) * PHYS.springStrength;
+        const fx = dx / dist * force;
+        const fy = dy / dist * force;
+        if (!p1.isDragging) {
+          p1.vx += fx;
+          p1.vy += fy;
+        }
+        if (!p2.isDragging) {
+          p2.vx -= fx;
+          p2.vy -= fy;
+        }
+      };
+      const resolve = () => {
+        for (const l of links) {
+          const a = byId.get(l.sourceId);
+          const b = byId.get(l.targetId);
+          if (!a || !b) continue;
+          spring(a, b, idealLink(a, b));
+        }
+        for (let i = 0; i < particles.length; i++) {
+          for (let j = i + 1; j < particles.length; j++) {
+            const p1 = particles[i];
+            const p2 = particles[j];
+            const dx = p1.x - p2.x;
+            const dy = p1.y - p2.y;
+            const dist = Math.hypot(dx, dy) || 1e-3;
+            let pad = PHYS.repelPad;
+            if (p1.type === "endpoint" || p2.type === "endpoint") pad = 48;
+            if (p1.type === "root" || p2.type === "root") pad = 56;
+            const minDist = p1.radius + p2.radius + pad;
+            if (dist < minDist) {
+              const force = (minDist - dist) * 0.06;
+              const fx = dx / dist * force;
+              const fy = dy / dist * force;
+              if (!p1.isDragging) {
+                p1.vx += fx;
+                p1.vy += fy;
+              }
+              if (!p2.isDragging) {
+                p2.vx -= fx;
+                p2.vy -= fy;
+              }
+            }
+          }
+        }
+        for (const p of particles) {
+          if (p.isDragging || p.type === "root") continue;
+          p.vx -= p.x * PHYS.centerPull;
+          p.vy -= p.y * PHYS.centerPull;
+        }
+        for (const p of particles) {
+          if (p.isDragging) continue;
+          if (p.type === "root") {
+            p.x *= 0.92;
+            p.y *= 0.92;
+            p.vx = 0;
+            p.vy = 0;
+            continue;
+          }
+          p.vx *= PHYS.friction;
+          p.vy *= PHYS.friction;
+          p.x += p.vx;
+          p.y += p.vy;
+        }
+      };
+      const roleOf = (p) => {
+        const sel = ui.selected;
+        if (!sel) return "normal";
+        if (p.id === sel) return "selected";
+        const related = links.some(
+          (l) => l.sourceId === sel && l.targetId === p.id || l.targetId === sel && l.sourceId === p.id
+        );
+        return related ? "related" : "dim";
+      };
+      const draw = () => {
+        ctx.clearRect(0, 0, width, height);
+        const light = isLight();
+        const labelCol = light ? "rgba(15,23,42,0.92)" : "rgba(226,232,240,0.92)";
+        const labelDim = light ? "rgba(15,23,42,0.22)" : "rgba(226,232,240,0.18)";
+        const grid = light ? "rgba(37,99,235,0.06)" : "rgba(148,163,184,0.07)";
+        ctx.save();
+        ctx.strokeStyle = grid;
+        ctx.lineWidth = 1;
+        const step = 48 * ui.cam.k;
+        const ox = (ui.cam.ox % step + step) % step;
+        const oy = (ui.cam.oy % step + step) % step;
+        ctx.beginPath();
+        for (let x = ox; x < width + step; x += step) {
+          ctx.moveTo(x, 0);
+          ctx.lineTo(x, height);
+        }
+        for (let y = oy; y < height + step; y += step) {
+          ctx.moveTo(0, y);
+          ctx.lineTo(width, y);
+        }
+        ctx.stroke();
+        ctx.restore();
+        ctx.save();
+        ctx.translate(ui.cam.ox, ui.cam.oy);
+        ctx.scale(ui.cam.k, ui.cam.k);
+        const inv = 1 / ui.cam.k;
+        for (const l of links) {
+          const a = byId.get(l.sourceId);
+          const b = byId.get(l.targetId);
+          if (!a || !b) continue;
+          const hot = ui.selected && (a.id === ui.selected || b.id === ui.selected);
+          const dim = ui.selected && !hot;
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          const g = ctx.createLinearGradient(a.x, a.y, b.x, b.y);
+          g.addColorStop(0, a.color);
+          g.addColorStop(1, b.color);
+          ctx.strokeStyle = g;
+          ctx.globalAlpha = dim ? 0.08 : hot ? 0.78 : 0.38;
+          ctx.lineWidth = (hot ? 2.2 : 1.3) * inv;
+          if (l.kind === "container_network" || l.kind === "container_volume") ctx.setLineDash([4 * inv, 3 * inv]);
+          else ctx.setLineDash([]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.globalAlpha = 1;
+        }
+        for (const p of particles) {
+          const role = roleOf(p);
+          let r = p.radius;
+          let alpha = 1;
+          if (role === "selected") r *= 1.25;
+          if (role === "dim") alpha = 0.2;
+          ctx.globalAlpha = alpha;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, r + 6 * inv, 0, Math.PI * 2);
+          ctx.fillStyle = p.color;
+          ctx.globalAlpha = alpha * (role === "dim" ? 0.08 : 0.18);
+          ctx.fill();
+          ctx.globalAlpha = alpha;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+          ctx.fillStyle = p.color;
+          ctx.fill();
+          if (role === "selected") {
+            ctx.strokeStyle = light ? "#0f172a" : "#f8fafc";
+            ctx.lineWidth = 2.2 * inv;
+            ctx.stroke();
+          } else if (role === "related") {
+            ctx.strokeStyle = light ? "rgba(15,23,42,0.55)" : "rgba(248,250,252,0.65)";
+            ctx.lineWidth = 1.5 * inv;
+            ctx.stroke();
+          } else if (p.status === 2) {
+            ctx.strokeStyle = "#94a3b8";
+            ctx.lineWidth = 1.4 * inv;
+            ctx.stroke();
+          }
+          ctx.fillStyle = light ? "#ffffff" : "#f8fafc";
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, Math.max(2 * inv, r * 0.28), 0, Math.PI * 2);
+          ctx.fill();
+          const maxLen = p.type === "root" || p.type === "endpoint" ? 28 : 22;
+          const short = p.label.length > maxLen ? `${p.label.slice(0, maxLen - 1)}\u2026` : p.label;
+          const fontPx = (p.type === "root" || p.type === "endpoint" ? 13 : 11.5) * inv;
+          ctx.font = `${p.type === "root" || p.type === "endpoint" ? 650 : 500} ${fontPx}px system-ui, sans-serif`;
+          ctx.fillStyle = role === "dim" ? labelDim : labelCol;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(short, p.x, p.y + r + 12 * inv);
+          if (p.expandable) {
+            ctx.font = `500 ${10 * inv}px system-ui, sans-serif`;
+            ctx.fillStyle = role === "dim" ? labelDim : light ? "rgba(100,116,139,0.9)" : "rgba(148,163,184,0.9)";
+            const mark = ui.expanded.has(p.id) ? "\u25BE" : "\u25B8";
+            ctx.fillText(`${mark} ${p.childCount}`, p.x, p.y + r + 24 * inv);
+          }
+          ctx.globalAlpha = 1;
+        }
+        ctx.restore();
+        particles.forEach((p) => ui.positions.set(p.id, { x: p.x, y: p.y }));
+      };
+      let frames = 0;
+      let settled = false;
+      const tick = () => {
+        bag.state.topoRaf = 0;
+        resolve();
+        draw();
+        frames += 1;
+        if (frames === 8) bag.fitTopologyCamera();
+        let energy = 0;
+        for (const p of particles) energy += p.vx * p.vx + p.vy * p.vy;
+        const dragging = particles.some((p) => p.isDragging);
+        settled = frames > 45 && energy < 0.02 && !dragging;
+        if (!settled) bag.state.topoRaf = requestAnimationFrame(tick);
+      };
+      const wake = () => {
+        if (bag.state.topoRaf) return;
+        settled = false;
+        bag.state.topoRaf = requestAnimationFrame(tick);
+      };
+      bag.state.topoWake = wake;
+      bag.state.topoRaf = requestAnimationFrame(tick);
+      bag.renderTopologySidePanel(ui.selected ? nodeMap.get(ui.selected) : null);
+      let drag = null;
+      let moved = false;
+      const hitTest = (sx, sy) => {
+        const wpt = screenToWorld(sx, sy);
+        let best = null;
+        let bestD = Infinity;
+        for (const p of particles) {
+          const d = Math.hypot(p.x - wpt.x, p.y - wpt.y);
+          if (d < p.radius + 8 / ui.cam.k && d < bestD) {
+            best = p;
+            bestD = d;
+          }
+        }
+        return best;
+      };
+      const localXY = (ev) => {
+        const rect = canvas.getBoundingClientRect();
+        return { x: ev.clientX - rect.left, y: ev.clientY - rect.top };
+      };
+      wrap.addEventListener("pointerdown", (ev) => {
+        const { x, y } = localXY(ev);
+        const hit = hitTest(x, y);
+        moved = false;
+        wake();
+        if (hit) {
+          hit.isDragging = true;
+          drag = { mode: "node", id: hit.id, last: { x, y } };
+          ui.selected = hit.id;
+          bag.renderTopologySidePanel(nodeMap.get(hit.id) || hit);
+        } else {
+          drag = { mode: "pan", last: { x: ev.clientX, y: ev.clientY } };
+          wrap.classList.add("is-panning");
+        }
+        wrap.setPointerCapture?.(ev.pointerId);
+      });
+      wrap.addEventListener("pointermove", (ev) => {
+        if (!drag) return;
+        moved = true;
+        wake();
+        if (drag.mode === "pan") {
+          ui.cam.ox += ev.clientX - drag.last.x;
+          ui.cam.oy += ev.clientY - drag.last.y;
+          drag.last = { x: ev.clientX, y: ev.clientY };
+          return;
+        }
+        const { x, y } = localXY(ev);
+        const p = byId.get(drag.id);
+        if (!p) return;
+        const wpt = screenToWorld(x, y);
+        p.x = wpt.x;
+        p.y = wpt.y;
+        p.vx = 0;
+        p.vy = 0;
+      });
+      const endDrag = (ev) => {
+        if (drag?.mode === "node") {
+          const p = byId.get(drag.id);
+          if (p) p.isDragging = false;
+          if (!moved && drag.id) {
+            ui.selected = drag.id;
+            bag.renderTopologySidePanel(nodeMap.get(drag.id) || byId.get(drag.id));
+          }
+        } else if (drag?.mode === "pan" && !moved) {
+          ui.selected = null;
+          bag.renderTopologySidePanel(null);
+        }
+        drag = null;
+        wrap.classList.remove("is-panning");
+        void ev;
+      };
+      wrap.addEventListener("pointerup", endDrag);
+      wrap.addEventListener("pointercancel", endDrag);
+      wrap.addEventListener("dblclick", (ev) => {
+        const { x, y } = localXY(ev);
+        const hit = hitTest(x, y);
+        if (!hit) return;
+        ev.preventDefault();
+        if (hit.expandable) bag.toggleTopologyNode(hit.id);
+        else if (hit.type === "container" && hit.raw?.id) location.hash = `#containers/${hit.raw.id}`;
+        else if (hit.type === "stack" && hit.raw?.id) location.hash = `#stacks/${hit.raw.id}`;
+      });
+      wrap.addEventListener("wheel", (ev) => {
+        ev.preventDefault();
+        wake();
+        const { x, y } = localXY(ev);
+        zoomAt(x, y, ev.deltaY > 0 ? 0.92 : 1.08);
+      }, { passive: false });
+      const onResize = () => {
+        const size = resize();
+        sim.width = size.w;
+        sim.height = size.h;
+        width = size.w;
+        height = size.h;
+      };
+      window.addEventListener("resize", onResize);
+      bag.state.topoResizeHandler = onResize;
+    };
+    bag.renderTopologySidePanel = function renderTopologySidePanel(node) {
+      const side = document.getElementById("topo-side");
+      if (!side) return;
+      if (!node) {
+        side.innerHTML = `<div class="section-title" style="margin-top:0">D\xE9tail</div><div class="muted">Cliquez un n\u0153ud \u2014 double-clic pour d\xE9plier.</div>`;
+        return;
+      }
+      const raw = node.raw || {};
+      const data = bag.state.topoData || {};
+      const typeLabel = {
+        root: "Infra",
+        endpoint: "N\u0153ud",
+        folder: "Dossier",
+        stack: "Stack",
+        network: "R\xE9seau",
+        volume: "Volume",
+        container: "Conteneur"
+      }[node.type] || node.type;
+      const epName = (id) => {
+        const ep = (data.endpoints || []).find((e) => Number(e.id) === Number(id));
+        return ep?.name || (id != null ? `n\u0153ud ${id}` : "\u2014");
+      };
+      const shortId = (id) => {
+        const s = String(id || "");
+        return s.length > 16 ? `${s.slice(0, 12)}\u2026` : s;
+      };
+      const rows = [];
+      const add = (dt, dd) => {
+        if (dd == null || dd === "") return;
+        rows.push(`<dt>${bag.esc(dt)}</dt><dd>${dd}</dd>`);
+      };
+      const chips = (items) => {
+        if (!items?.length) return '<span class="muted">\u2014</span>';
+        return `<div class="topo-side-chips">${items.map((t) => `<span class="topo-side-chip">${t}</span>`).join("")}</div>`;
+      };
+      let actions = "";
+      let extraHtml = "";
+      if (node.type === "container") {
+        const nets = Array.isArray(raw.networks) ? raw.networks : [];
+        const ports = Array.isArray(raw.ports) ? raw.ports : [];
+        const vols = Array.isArray(raw.volumes) ? raw.volumes : [];
+        add("\xC9tat", bag.esc(raw.state || node.sub || "\u2014"));
+        add("Image", `<span class="mono" title="${bag.esc(raw.image || "")}">${bag.esc(raw.image || "\u2014")}</span>`);
+        add("Stack", raw.stackName ? bag.esc(raw.stackName) : '<span class="muted">hors stack</span>');
+        add("N\u0153ud", bag.esc(epName(raw.endpointId)));
+        add("Id", `<span class="mono" title="${bag.esc(raw.id || "")}">${bag.esc(shortId(raw.id))}</span>`);
+        const netChips = nets.map((n) => {
+          const ip = n.ip ? ` \xB7 ${bag.esc(n.ip)}` : "";
+          return `${bag.esc(n.name || shortId(n.id))}${ip}`;
+        });
+        add("R\xE9seaux", chips(netChips));
+        const portChips = ports.filter((p) => p.public || p.private).map((p) => {
+          if (p.public) return `${bag.esc(String(p.public))}\u2192${bag.esc(String(p.private || "?"))}/${bag.esc(p.type || "tcp")}`;
+          return `${bag.esc(String(p.private))}/${bag.esc(p.type || "tcp")}`;
+        });
+        add("Ports", chips(portChips));
+        if (vols.length) {
+          extraHtml = `<div class="topo-side-section"><div class="topo-side-section-title">Volumes</div><ul class="topo-side-list">${vols.slice(0, 8).map((v) => {
+            const isNamed = (v.type || "") === "volume" && v.name;
+            const srcLabel = isNamed ? bag.esc(v.name) : bag.esc(v.source || "\u2014");
+            const dst = bag.esc(v.destination || "\u2014");
+            const kind = bag.esc(v.type || "volume");
+            const nameLink = isNamed ? `<a href="#volumes/${encodeURIComponent(v.name)}">${srcLabel}</a>` : `<span class="mono">${srcLabel}</span>`;
+            return `<li>${nameLink} <span class="muted">\u2192</span> <span class="mono">${dst}</span> <span class="muted">(${kind})</span></li>`;
+          }).join("")}${vols.length > 8 ? `<li class="muted">+${vols.length - 8} autres</li>` : ""}</ul></div>`;
+        }
+        if (raw.id) {
+          actions = `<a class="btn btn-sm btn-primary" href="#containers/${bag.esc(raw.id)}">Ouvrir conteneur</a>`;
+        }
+      } else if (node.type === "stack") {
+        const kids = (data.containers || []).filter(
+          (c) => c.stackName === raw.name && Number(c.endpointId) === Number(raw.endpointId)
+        );
+        const running = kids.filter((c) => String(c.state || "").toLowerCase() === "running").length;
+        add("Statut", Number(raw.status) === 1 ? "actif" : raw.status != null ? String(raw.status) : "\u2014");
+        add("N\u0153ud", bag.esc(epName(raw.endpointId)));
+        add("Conteneurs", `${kids.length} \xB7 ${running} running`);
+        add("Id", `<span class="mono">${bag.esc(String(raw.id || ""))}</span>`);
+        if (kids.length) {
+          extraHtml = `<div class="topo-side-section"><div class="topo-side-section-title">Services</div><ul class="topo-side-list">${kids.slice(0, 12).map((c) => {
+            const st = bag.esc(c.state || "\u2014");
+            return `<li><a href="#containers/${bag.esc(c.id)}">${bag.esc(c.name)}</a> <span class="muted">${st}</span></li>`;
+          }).join("")}${kids.length > 12 ? `<li class="muted">+${kids.length - 12} autres</li>` : ""}</ul></div>`;
+        }
+        if (raw.id) {
+          actions = `<a class="btn btn-sm btn-primary" href="#stacks/${bag.esc(String(raw.id))}">Ouvrir stack</a>`;
+        }
+      } else if (node.type === "network") {
+        const attached = (data.containers || []).filter(
+          (c) => (c.networks || []).some((n) => n.id === raw.id || n.name === raw.name)
+        );
+        add("Driver", bag.esc(raw.driver || "\u2014"));
+        add("Subnet", raw.subnet ? `<span class="mono">${bag.esc(raw.subnet)}</span>` : "\u2014");
+        add("Gateway", raw.gateway ? `<span class="mono">${bag.esc(raw.gateway)}</span>` : "\u2014");
+        add("N\u0153ud", bag.esc(epName(raw.endpointId)));
+        add("Attach\xE9s", `${attached.length}`);
+        add("Id", `<span class="mono" title="${bag.esc(raw.id || "")}">${bag.esc(shortId(raw.id))}</span>`);
+        if (attached.length) {
+          extraHtml = `<div class="topo-side-section"><div class="topo-side-section-title">Conteneurs</div><ul class="topo-side-list">${attached.slice(0, 12).map((c) => {
+            const net = (c.networks || []).find((n) => n.id === raw.id || n.name === raw.name);
+            const ip = net?.ip ? ` \xB7 ${bag.esc(net.ip)}` : "";
+            return `<li><a href="#containers/${bag.esc(c.id)}">${bag.esc(c.name)}</a><span class="muted">${ip}</span></li>`;
+          }).join("")}${attached.length > 12 ? `<li class="muted">+${attached.length - 12} autres</li>` : ""}</ul></div>`;
+        }
+        actions = `<a class="btn btn-sm" href="#networks">Voir r\xE9seaux</a>`;
+      } else if (node.type === "volume") {
+        const vid = raw.id || node.id;
+        const mounts = (data.links || []).filter((l) => l.type === "container_volume" && l.to === vid);
+        add("Driver", bag.esc(raw.driver || "local"));
+        if (raw.scope) add("Scope", bag.esc(raw.scope));
+        add("N\u0153ud", bag.esc(epName(raw.endpointId)));
+        add("Montages", `${mounts.length}`);
+        if (raw.mountpoint) {
+          add("Mountpoint", `<span class="mono" title="${bag.esc(raw.mountpoint)}">${bag.esc(raw.mountpoint.length > 42 ? `${raw.mountpoint.slice(0, 40)}\u2026` : raw.mountpoint)}</span>`);
+        }
+        if (mounts.length) {
+          extraHtml = `<div class="topo-side-section"><div class="topo-side-section-title">Li\xE9 \xE0</div><ul class="topo-side-list">${mounts.slice(0, 12).map((l) => {
+            const cid = String(l.from || "").replace(/^c:/, "");
+            const c = (data.containers || []).find((x) => x.id === cid);
+            const dest = l.destination ? ` \u2192 ${bag.esc(l.destination)}` : "";
+            const rw = l.rw === false ? ' <span class="muted">ro</span>' : "";
+            const label = c?.name || shortId(cid);
+            return `<li><a href="#containers/${bag.esc(cid)}">${bag.esc(label)}</a><span class="muted">${dest}</span>${rw}</li>`;
+          }).join("")}${mounts.length > 12 ? `<li class="muted">+${mounts.length - 12} autres</li>` : ""}</ul></div>`;
+        }
+        if (raw.name) {
+          actions = `<a class="btn btn-sm btn-primary" href="#volumes/${encodeURIComponent(raw.name)}">Ouvrir volume</a>`;
+        } else {
+          actions = `<a class="btn btn-sm" href="#volumes">Voir volumes</a>`;
+        }
+      } else if (node.type === "endpoint") {
+        const eid = Number(raw.id);
+        const stCount = (data.stacks || []).filter((s) => Number(s.endpointId) === eid).length;
+        const netCount = (data.networks || []).filter((n) => Number(n.endpointId) === eid).length;
+        const volCount = (data.volumes || []).filter((v) => Number(v.endpointId) === eid).length;
+        const ctrCount = (data.containers || []).filter((c) => Number(c.endpointId) === eid).length;
+        const orphan = (data.containers || []).filter(
+          (c) => Number(c.endpointId) === eid && !c.stackName
+        ).length;
+        add("Kind", bag.esc(raw.kind || "\u2014"));
+        add("Statut", Number(raw.status) === 1 ? "up" : "down");
+        add("Stacks", String(stCount));
+        add("R\xE9seaux", String(netCount));
+        add("Volumes", String(volCount));
+        add("Conteneurs", `${ctrCount}${orphan ? ` \xB7 ${orphan} hors stack` : ""}`);
+        add("Id", `<span class="mono">${bag.esc(String(raw.id || ""))}</span>`);
+      } else if (node.type === "folder") {
+        add("Contenu", `${node.childCount || 0} \xE9l\xE9ment${(node.childCount || 0) > 1 ? "s" : ""}`);
+        add("Parent", bag.esc(node.parent || "\u2014"));
+      } else if (node.type === "root") {
+        add("N\u0153uds", String((data.endpoints || []).length));
+        add("Stacks", String((data.stacks || []).length));
+        add("R\xE9seaux", String((data.networks || []).length));
+        add("Volumes", String((data.volumes || []).length));
+        add("Conteneurs", String((data.containers || []).length));
+      } else {
+        add("Id", `<span class="mono">${bag.esc(node.id)}</span>`);
+        if (node.sub) add("Info", bag.esc(node.sub));
+      }
+      if (node.expandable) {
+        add("Graphe", bag.state.topoUi.expanded.has(node.id) ? "d\xE9pli\xE9" : "repli\xE9");
+      }
+      side.innerHTML = `
+      <div class="section-title" style="margin-top:0">${bag.esc(node.label)}</div>
+      <div class="topo-side-type">${bag.esc(typeLabel)}</div>
+      <dl class="kv topo-side-kv">${rows.join("")}</dl>
+      ${extraHtml}
+      <div class="actions-bar" style="margin-top:12px;flex-wrap:wrap;gap:6px">
+        ${node.expandable ? `<button type="button" class="btn btn-sm" id="topo-side-toggle">${bag.state.topoUi.expanded.has(node.id) ? "Replier" : "D\xE9plier"}</button>` : ""}
+        ${actions}
+      </div>`;
+      document.getElementById("topo-side-toggle")?.addEventListener("click", () => {
+        bag.toggleTopologyNode(node.id);
+      });
+    };
+    bag.toggleTopologyNode = function toggleTopologyNode(id) {
+      const ui = bag.state.topoUi;
+      const d = bag.state.topoData;
+      if (!d || !id) return;
+      if (ui.expanded.has(id)) ui.expanded.delete(id);
+      else ui.expanded.add(id);
+      bag.renderTopologyGraph(d);
+    };
+  }
+
+  // public/assets/js/src/views/stacks.js
+  function install11() {
     bag.viewStacks = async function viewStacks() {
       const all = bag.isAllNodes();
       if (bag.state.route === "stacks/new") {
@@ -9603,7 +10755,7 @@ ${title}`;
   }
 
   // public/assets/js/src/views/templates.js
-  function install11() {
+  function install12() {
     const SLUG_RE = /^[a-z0-9][a-z0-9_-]{2,63}$/;
     const isPortKey = (key, label = "") => /PORT/i.test(String(key || "")) || /\bport\b/i.test(String(label || ""));
     const portDefault = (key, label, fallback = "") => isPortKey(key, label) ? "0" : fallback;
@@ -10392,7 +11544,7 @@ labels:
   }
 
   // public/assets/js/src/views/registries.js
-  function install12() {
+  function install13() {
     bag.registryHost = function registryHost(reg) {
       return String(reg?.URL || "").replace(/^https?:\/\//i, "").replace(/\/$/, "");
     };
@@ -10677,7 +11829,7 @@ labels:
   }
 
   // public/assets/js/src/views/nodes.js
-  function install13() {
+  function install14() {
     bag.nodeStatusLabel = function nodeStatusLabel(nodeOrStatus, disabled) {
       if (nodeOrStatus && typeof nodeOrStatus === "object") {
         disabled = !!nodeOrStatus.Disabled;
@@ -11200,7 +12352,7 @@ labels:
   }
 
   // public/assets/js/src/views/settings.js
-  function install14() {
+  function install15() {
     bag.openBackupHelpModal = function openBackupHelpModal() {
       bag.closeAppModal?.();
       const host = bag.modalHost();
@@ -11227,10 +12379,10 @@ labels:
           </div>
           <div class="section-title">Usage conseill\xE9</div>
           <ol style="margin:0 0 12px;padding-left:1.2em">
-            <li>T\xE9l\xE9charger r\xE9guli\xE8rement le backup ZIP complet.</li>
-            <li>Le conserver hors du serveur WharfMaster.</li>
-            <li>V\xE9rifier son int\xE9grit\xE9 avant un vrai besoin de reprise.</li>
-            <li>Suivre le guide de restauration fourni dans l\u2019archive.</li>
+            <li>Utiliser <strong>Cr\xE9er et conserver</strong> (10 derniers sur le serveur) et/ou <strong>T\xE9l\xE9charger</strong>.</li>
+            <li>Garder aussi une copie hors du serveur WharfMaster.</li>
+            <li>Avant reprise : <strong>Analyser</strong> puis <strong>Pr\xE9parer restauration</strong> (staging + commandes, sans \xE9craser le live).</li>
+            <li>Arr\xEAter l\u2019app, appliquer les commandes, red\xE9marrer \u2014 suivre aussi <code>RESTORE.md</code>.</li>
           </ol>
           <div class="actions-bar">
             <button type="button" class="btn" data-close-modal>Fermer</button>
@@ -11315,22 +12467,42 @@ labels:
         </div>
       </div>
       ${isAdmin ? `
-      <div class="panel" style="max-width:720px; margin-top:16px">
+      <div class="panel" style="max-width:960px; margin-top:16px">
         <div class="section-title" style="margin-top:0">Sauvegarde / reprise</div>
         <p class="muted" style="margin:0 0 14px">
           Archive ZIP pour repartir apr\xE8s un incident : base SQLite (utilisateurs, n\u0153uds, stacks, registres, param\xE8tres, audit, m\xE9triques),
           fichiers Compose, Dockerfiles enregistr\xE9s, secret JWT. Les volumes Docker et images ne sont pas inclus.
         </p>
         <div class="info-box" style="margin-bottom:14px">
-          Conservez le fichier hors serveur \u2014 il contient des secrets. Un guide <code>RESTORE.md</code> est dans l\u2019archive.
+          Les 10 derniers backups peuvent rester sur le serveur (<code>var/backups</code>). La restauration est assist\xE9e
+          (staging + checklist) \u2014 aucun \xE9crasement live de SQLite/JWT depuis l\u2019UI. Conservez aussi une copie hors serveur.
         </div>
         <div class="actions-bar" style="gap:8px;flex-wrap:wrap">
-          <button type="button" class="btn btn-primary" id="backup-full">T\xE9l\xE9charger le backup complet</button>
+          <button type="button" class="btn btn-primary" id="backup-store">Cr\xE9er et conserver</button>
+          <button type="button" class="btn" id="backup-full">T\xE9l\xE9charger</button>
           <button type="button" class="btn" id="backup-sqlite" title="Base seule">SQLite uniquement</button>
           ${bag.helpChipHtml("backup-help", "Aide backup / restore", "backup")}
         </div>
+        <div class="section-title">Backups conserv\xE9s</div>
+        <p class="muted" style="margin:0 0 10px;font-size:12px" id="backup-library-meta">Chargement\u2026</p>
+        <div class="table-wrap" style="margin-bottom:14px;overflow-x:auto">
+          <table class="data" id="backup-library-table">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Taille</th>
+                <th>Auteur</th>
+                <th>Version</th>
+                <th class="actions-col"></th>
+              </tr>
+            </thead>
+            <tbody id="backup-library-body">
+              <tr><td colspan="5" class="muted">Chargement\u2026</td></tr>
+            </tbody>
+          </table>
+        </div>
         <div class="form-group" style="margin-top:14px">
-          <label class="field-label">Analyser un backup avant restauration</label>
+          <label class="field-label">Analyser un backup externe</label>
           <div class="file-pick-row">
             <button type="button" class="btn" id="backup-import-trigger">Choisir une archive ZIP</button>
             <span class="muted mono" id="backup-import-name">Aucun fichier choisi</span>
@@ -11343,6 +12515,7 @@ labels:
         </div>
         <p class="muted" id="backup-status" style="margin:10px 0 0;font-size:12px"></p>
         <div id="backup-inspect-result" style="margin-top:14px"></div>
+        <div id="backup-prepare-result" style="margin-top:14px"></div>
       </div>` : ""}
     `);
       bag.onBusyClick(document.getElementById("save-settings"), async () => {
@@ -11385,11 +12558,96 @@ labels:
       const backupStatus = document.getElementById("backup-status");
       const backupFileInput = document.getElementById("backup-import-file");
       const backupFileName = document.getElementById("backup-import-name");
+      const prepareOut = document.getElementById("backup-prepare-result");
       document.getElementById("backup-import-trigger")?.addEventListener("click", () => backupFileInput?.click());
       backupFileInput?.addEventListener("change", () => {
         const f = backupFileInput.files?.[0];
         if (backupFileName) backupFileName.textContent = f ? f.name : "Aucun fichier choisi";
       });
+      const renderInspectResult = (out, res, title) => {
+        const manifest = res.Manifest || {};
+        const warnings = Array.isArray(res.Warnings) ? res.Warnings : [];
+        const errors = Array.isArray(res.Errors) ? res.Errors : [];
+        const preview = Array.isArray(res.EntriesPreview) ? res.EntriesPreview : [];
+        out.innerHTML = `
+        ${res.Ok ? `<div class="info-box">${bag.esc(title || "Archive exploitable pour une reprise guid\xE9e.")}</div>` : '<div class="error-box">Archive incompl\xE8te ou incoh\xE9rente.</div>'}
+        ${errors.map((m) => `<div class="error-box" style="margin-top:8px">${bag.esc(m)}</div>`).join("")}
+        ${warnings.map((m) => `<div class="info-box" style="margin-top:8px">${bag.esc(m)}</div>`).join("")}
+        <div class="panel" style="margin-top:12px">
+          <div class="section-title" style="margin-top:0">Manifest</div>
+          <dl class="kv">
+            <dt>Version app</dt><dd>${bag.esc(manifest.version || manifest.config?.version || "\u2014")}</dd>
+            <dt>Cr\xE9\xE9 le</dt><dd>${bag.esc(manifest.createdAt || "\u2014")}</dd>
+            <dt>Cr\xE9\xE9 par</dt><dd>${bag.esc(manifest.createdBy || "\u2014")}</dd>
+            <dt>Entr\xE9es ZIP</dt><dd>${bag.esc(String(res.EntryCount || 0))}</dd>
+          </dl>
+          <div class="section-title">Checklist restauration</div>
+          <pre class="compose-preview cm-s-wharf" style="white-space:pre-wrap">${bag.esc(res.RestoreGuide || "")}</pre>
+          <div class="section-title">Aper\xE7u archive</div>
+          <pre class="compose-preview cm-s-wharf" style="white-space:pre-wrap">${bag.esc(preview.join("\n"))}</pre>
+        </div>`;
+      };
+      const renderPrepareResult = (res) => {
+        if (!prepareOut) return;
+        const warnings = Array.isArray(res.Warnings) ? res.Warnings : [];
+        const errors = Array.isArray(res.Errors) ? res.Errors : [];
+        const checklist = Array.isArray(res.Checklist) ? res.Checklist : [];
+        const commands = Array.isArray(res.Commands) ? res.Commands : [];
+        prepareOut.innerHTML = `
+        ${res.Ok ? '<div class="info-box">Staging pr\xEAt. Les fichiers live (SQLite / JWT) n\u2019ont PAS \xE9t\xE9 modifi\xE9s.</div>' : '<div class="error-box">Pr\xE9paration incompl\xE8te \u2014 v\xE9rifiez les erreurs avant toute reprise.</div>'}
+        ${errors.map((m) => `<div class="error-box" style="margin-top:8px">${bag.esc(m)}</div>`).join("")}
+        ${warnings.map((m) => `<div class="info-box" style="margin-top:8px">${bag.esc(m)}</div>`).join("")}
+        <div class="panel" style="margin-top:12px">
+          <div class="section-title" style="margin-top:0">Pr\xE9paration restauration</div>
+          <dl class="kv">
+            <dt>Staging</dt><dd class="mono">${bag.esc(res.StagingPath || "\u2014")}</dd>
+            <dt>Entr\xE9es</dt><dd>${bag.esc(String(res.EntryCount || 0))}</dd>
+          </dl>
+          <div class="section-title">Checklist</div>
+          <ol style="margin:0 0 12px;padding-left:1.2rem">
+            ${checklist.map((c) => `<li>${bag.esc(c)}</li>`).join("")}
+          </ol>
+          <div class="section-title">Commandes pr\xEAtes \xE0 coller</div>
+          <pre class="compose-preview cm-s-wharf" style="white-space:pre-wrap">${bag.esc(commands.join("\n"))}</pre>
+          <div class="section-title">Guide RESTORE.md</div>
+          <pre class="compose-preview cm-s-wharf" style="white-space:pre-wrap">${bag.esc(res.RestoreGuide || "")}</pre>
+        </div>`;
+      };
+      const loadBackupLibrary = async () => {
+        const body = document.getElementById("backup-library-body");
+        const meta = document.getElementById("backup-library-meta");
+        if (!body) return;
+        try {
+          const data = await bag.Api.listStoredBackups();
+          const items = Array.isArray(data.Items) ? data.Items : [];
+          const keep = Number(data.Keep) || 10;
+          if (meta) {
+            meta.textContent = items.length ? `${items.length} backup${items.length > 1 ? "s" : ""} (conservation max. ${keep})` : `Aucun backup conserv\xE9 (max. ${keep})`;
+          }
+          if (!items.length) {
+            body.innerHTML = '<tr><td colspan="5" class="muted">Aucun backup conserv\xE9 pour l\u2019instant.</td></tr>';
+            return;
+          }
+          body.innerHTML = items.map((item) => `
+          <tr data-backup-id="${bag.esc(item.Id)}">
+            <td class="cell-nowrap muted">${bag.esc(bag.fmtTs(item.CreatedAt))}</td>
+            <td class="cell-nowrap">${bag.esc(bag.formatBytes(item.Size || 0))}</td>
+            <td>${bag.esc(item.CreatedBy || "\u2014")}</td>
+            <td class="cell-nowrap muted">${bag.esc(item.Version || "\u2014")}</td>
+            <td class="actions">
+              <div class="quick-actions" style="flex-wrap:wrap;gap:4px">
+                <button type="button" class="btn btn-sm" data-backup-dl="${bag.esc(item.Id)}">T\xE9l\xE9charger</button>
+                <button type="button" class="btn btn-sm" data-backup-inspect="${bag.esc(item.Id)}">Analyser</button>
+                <button type="button" class="btn btn-sm" data-backup-prepare="${bag.esc(item.Id)}">Pr\xE9parer restauration</button>
+                <button type="button" class="btn btn-sm btn-danger" data-backup-del="${bag.esc(item.Id)}">Supprimer</button>
+              </div>
+            </td>
+          </tr>`).join("");
+        } catch (err) {
+          if (meta) meta.textContent = "";
+          body.innerHTML = `<tr><td colspan="5" class="muted">${bag.esc(err.message || "Impossible de lister les backups")}</td></tr>`;
+        }
+      };
       const runBackup = async (format) => {
         const errBox = document.getElementById("settings-err");
         if (errBox) errBox.innerHTML = "";
@@ -11406,16 +12664,82 @@ labels:
       };
       const fullBtn = document.getElementById("backup-full");
       const sqliteBtn = document.getElementById("backup-sqlite");
+      const storeBtn = document.getElementById("backup-store");
       const inspectBtn = document.getElementById("backup-inspect");
       bag.bindPageHelp?.();
+      if (isAdmin) loadBackupLibrary();
       if (fullBtn) bag.onBusyClick(fullBtn, () => runBackup("zip"), { disableSiblings: false, minMs: 300 });
       if (sqliteBtn) bag.onBusyClick(sqliteBtn, () => runBackup("sqlite"), { disableSiblings: false, minMs: 300 });
+      if (storeBtn) bag.onBusyClick(storeBtn, async () => {
+        const errBox = document.getElementById("settings-err");
+        if (errBox) errBox.innerHTML = "";
+        if (backupStatus) backupStatus.textContent = "Cr\xE9ation et conservation du backup\u2026";
+        try {
+          const item = await bag.Api.createStoredBackup();
+          if (backupStatus) {
+            backupStatus.textContent = `Conserv\xE9 : ${item.Filename || item.Id} (${bag.formatBytes(item.Size || 0)})`;
+          }
+          await loadBackupLibrary();
+        } catch (err) {
+          if (backupStatus) backupStatus.textContent = "";
+          if (errBox) errBox.innerHTML = `<div class="error-box">${bag.esc(err.message || "Cr\xE9ation impossible")}</div>`;
+        }
+      }, { disableSiblings: false, minMs: 300 });
+      document.getElementById("backup-library-body")?.addEventListener("click", async (ev) => {
+        const t = ev.target;
+        if (!(t instanceof HTMLElement)) return;
+        const errBox = document.getElementById("settings-err");
+        const inspectOut = document.getElementById("backup-inspect-result");
+        const dlId = t.getAttribute("data-backup-dl");
+        const inspectId = t.getAttribute("data-backup-inspect");
+        const prepareId = t.getAttribute("data-backup-prepare");
+        const delId = t.getAttribute("data-backup-del");
+        if (errBox) errBox.innerHTML = "";
+        try {
+          if (dlId) {
+            if (backupStatus) backupStatus.textContent = "T\xE9l\xE9chargement\u2026";
+            const res = await bag.Api.downloadStoredBackup(dlId);
+            if (backupStatus) backupStatus.textContent = `T\xE9l\xE9charg\xE9 : ${res.filename} (${bag.formatBytes(res.size)})`;
+            return;
+          }
+          if (inspectId) {
+            if (backupStatus) backupStatus.textContent = "Analyse du backup conserv\xE9\u2026";
+            if (prepareOut) prepareOut.innerHTML = "";
+            const res = await bag.Api.inspectStoredBackup(inspectId);
+            if (backupStatus) backupStatus.textContent = `Analyse termin\xE9e : ${res.Filename || inspectId}`;
+            if (inspectOut) renderInspectResult(inspectOut, res, "Backup conserv\xE9 analys\xE9.");
+            return;
+          }
+          if (prepareId) {
+            if (backupStatus) backupStatus.textContent = "Pr\xE9paration du staging de restauration\u2026";
+            if (inspectOut) inspectOut.innerHTML = "";
+            const res = await bag.Api.prepareStoredRestore(prepareId);
+            if (backupStatus) {
+              backupStatus.textContent = res.Ok ? `Staging pr\xEAt : ${res.StagingPath || prepareId}` : "Pr\xE9paration avec erreurs \u2014 voir le d\xE9tail.";
+            }
+            renderPrepareResult(res);
+            return;
+          }
+          if (delId) {
+            if (!window.confirm("Supprimer ce backup conserv\xE9 sur le serveur ?")) return;
+            if (backupStatus) backupStatus.textContent = "Suppression\u2026";
+            await bag.Api.deleteStoredBackup(delId);
+            if (backupStatus) backupStatus.textContent = "Backup supprim\xE9.";
+            if (prepareOut) prepareOut.innerHTML = "";
+            await loadBackupLibrary();
+          }
+        } catch (err) {
+          if (backupStatus) backupStatus.textContent = "";
+          if (errBox) errBox.innerHTML = `<div class="error-box">${bag.esc(err.message || "Action impossible")}</div>`;
+        }
+      });
       if (inspectBtn) bag.onBusyClick(inspectBtn, async () => {
         const errBox = document.getElementById("settings-err");
         const out = document.getElementById("backup-inspect-result");
         const file = backupFileInput?.files?.[0];
         if (errBox) errBox.innerHTML = "";
         if (out) out.innerHTML = "";
+        if (prepareOut) prepareOut.innerHTML = "";
         if (!file) {
           if (errBox) errBox.innerHTML = '<div class="error-box">S\xE9lectionnez une archive ZIP \xE0 analyser.</div>';
           return;
@@ -11424,29 +12748,7 @@ labels:
         try {
           const res = await bag.Api.inspectBackup(file);
           if (backupStatus) backupStatus.textContent = `Analyse termin\xE9e : ${res.Filename}`;
-          const manifest = res.Manifest || {};
-          const warnings = Array.isArray(res.Warnings) ? res.Warnings : [];
-          const errors = Array.isArray(res.Errors) ? res.Errors : [];
-          const preview = Array.isArray(res.EntriesPreview) ? res.EntriesPreview : [];
-          if (out) {
-            out.innerHTML = `
-            ${res.Ok ? '<div class="info-box">Archive exploitable pour une reprise guid\xE9e.</div>' : '<div class="error-box">Archive incompl\xE8te ou incoh\xE9rente.</div>'}
-            ${errors.map((m) => `<div class="error-box" style="margin-top:8px">${bag.esc(m)}</div>`).join("")}
-            ${warnings.map((m) => `<div class="info-box" style="margin-top:8px">${bag.esc(m)}</div>`).join("")}
-            <div class="panel" style="margin-top:12px">
-              <div class="section-title" style="margin-top:0">Manifest</div>
-              <dl class="kv">
-                <dt>Version app</dt><dd>${bag.esc(manifest.version || manifest.config?.version || "\u2014")}</dd>
-                <dt>Cr\xE9\xE9 le</dt><dd>${bag.esc(manifest.createdAt || "\u2014")}</dd>
-                <dt>Cr\xE9\xE9 par</dt><dd>${bag.esc(manifest.createdBy || "\u2014")}</dd>
-                <dt>Entr\xE9es ZIP</dt><dd>${bag.esc(String(res.EntryCount || 0))}</dd>
-              </dl>
-              <div class="section-title">Checklist restauration</div>
-              <pre class="compose-preview cm-s-wharf" style="white-space:pre-wrap">${bag.esc(res.RestoreGuide || "")}</pre>
-              <div class="section-title">Aper\xE7u archive</div>
-              <pre class="compose-preview cm-s-wharf" style="white-space:pre-wrap">${bag.esc(preview.join("\n"))}</pre>
-            </div>`;
-          }
+          if (out) renderInspectResult(out, res);
         } catch (err) {
           if (backupStatus) backupStatus.textContent = "";
           if (errBox) errBox.innerHTML = `<div class="error-box">${bag.esc(err.message || "Analyse impossible")}</div>`;
@@ -11568,7 +12870,7 @@ labels:
   }
 
   // public/assets/js/src/views/tests.js
-  function install15() {
+  function install16() {
     const SPA_HANDLERS = [
       "viewDashboard",
       "viewContainers",
@@ -13055,21 +14357,21 @@ labels:
   }
 
   // public/assets/js/src/views/diagnostics.js
-  function install16() {
+  function install17() {
     if (typeof bag.viewTests === "function") {
       bag.viewDiagnostics = bag.viewTests;
     }
   }
 
   // public/assets/js/src/views/diagnostics-api.js
-  function install17() {
+  function install18() {
     if (typeof bag.viewTests === "function") {
       bag.viewDiagnosticsApi = bag.viewTests;
     }
   }
 
   // public/assets/js/src/views/docs.js
-  function install18() {
+  function install19() {
     bag.renderMarkdown = function renderMarkdown(src) {
       const lines = String(src || "").replace(/\r\n/g, "\n").split("\n");
       const html = [];
@@ -13238,7 +14540,7 @@ labels:
   }
 
   // public/assets/js/src/views/activity.js
-  function install19() {
+  function install20() {
     bag.viewActivity = async function viewActivity() {
       const actionFilter = bag.state.filters.activityAction || "";
       let data;
@@ -13316,7 +14618,7 @@ labels:
   }
 
   // public/assets/js/src/views/users.js
-  function install20() {
+  function install21() {
     bag.viewUsers = async function viewUsers() {
       const users = await bag.Api.users();
       const list = users || [];
@@ -13483,7 +14785,7 @@ labels:
   }
 
   // public/assets/js/src/views/profile.js
-  function install21() {
+  function install22() {
     bag.viewProfile = async function viewProfile() {
       const me = bag.state.user || {};
       const userId = Number(me.Id);
@@ -13701,7 +15003,7 @@ labels:
   }
 
   // public/assets/js/src/views/teams.js
-  function install22() {
+  function install23() {
     bag.viewTeams = async function viewTeams() {
       const [teamsRes, users] = await Promise.all([
         bag.Api.teams(true),
@@ -13960,6 +15262,7 @@ labels:
   install20();
   install21();
   install22();
+  install23();
   window.addEventListener("hashchange", () => bag.route());
   bag.boot();
 })();

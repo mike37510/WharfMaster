@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| **Version** | 2.6.0 |
+| **Version** | 2.6.1 |
 | **Console** | `/app` |
 | **API** | `/api` |
 | **DocumentRoot** | `public/` uniquement |
@@ -74,6 +74,7 @@ npm install && npm run build   # régénère public/assets/js/app.js
 
 ## Fonctionnalités
 
+- **Topologie globale** — graphe force multi-nœuds (`#topology` / `GET /api/topology`) : stacks, hors stack, réseaux, volumes, filtres
 - **Aide contextuelle** — bouton discret `?` sur chaque page (modales courtes : scope, stacks, templates, backup…)
 - **Tableau de bord** — stats **scopées au user connecté** (`scope=mine`), ressources hôte (CPU / RAM / disque) avec **navigation sur la rétention**, activité ; vue **Tous les nœuds** agrégée (toujours bornée à vos ressources)
 - **Conteneurs** — CRUD, logs / console / inspect, charge CPU·RAM, métriques historiques, topologie, MàJ image ; users = leurs ressources ; **admin = aussi les conteneurs démarrés hors WharfMaster** (CLI, etc.)
@@ -90,14 +91,14 @@ npm install && npm run build   # régénère public/assets/js/app.js
 - **Scheduler** — start / stop / restart de stacks + sidecar Compose
 - **Diagnostics** — santé + tests API Docker (Paramètres)
 - **Nœuds** — agents HTTPS, commande ou pack ZIP, TLS pin, ping
-- **Backup** — ZIP / SQLite admin + **analyse guidée** d’une archive (`POST /api/backup/inspect`) avant restauration manuelle (`RESTORE.md`)
+- **Backup** — ZIP / SQLite admin, **bibliothèque serveur** (10 derniers dans `var/backups`), analyse + **préparation restauration** (staging / checklist, sans écrasement live)
 - **API** — JWT ou `X-API-Key` ; compatible **Portainer CE** + extensions (`/api/templates`, `/api/acls`, `/api/shares`, `/api/schedules`, `/api/metrics/*`, updates images, Trivy)
 
 ### Templates & backup (2.6)
 
 1. Menu **Templates** (sous Réseaux) → créer / déployer / partager / **dupliquer**.
 2. Fiche template → **historique des versions** + restauration ; éditeur → **aperçu rendu** + détection des variables YAML.
-3. Paramètres (admin) → **Sauvegarde / reprise** : télécharger le ZIP, puis **analyser une archive** (manifeste, warnings, checklist) sans restore one-click.
+3. Paramètres (admin) → **Sauvegarde / reprise** : **Créer et conserver** (ou Télécharger), puis Analyser / Préparer restauration (staging + commandes, sans restore one-click live).
 
 ### Scope multi-user (2.6)
 
@@ -215,7 +216,7 @@ Ouvrir **http://localhost:9000/app** (ou `WHARFMASTER_PORT`) → créer le compt
 | [`docker/docker-entrypoint.sh`](docker/docker-entrypoint.sh) | Prépare `var/` + droits socket |
 
 **Où sont les données ?** volume Docker nommé `wharfmaster-data` → SQLite, stacks Compose, Dockerfiles, secret JWT.  
-**Backup :** Paramètres (admin) → *Télécharger le backup complet* / *Analyser une archive*, ou `GET /api/backup` + `POST /api/backup/inspect`.
+**Backup :** Paramètres (admin) → *Créer et conserver* / *Télécharger* / *Préparer restauration*, ou `GET|POST /api/backups` + `POST /api/backups/{id}/prepare-restore`.
 
 ```bash
 docker compose logs -f          # logs
@@ -296,7 +297,8 @@ L’utilisateur Apache doit pouvoir lire/écrire le socket Docker (groupe `docke
 | `http://votre-hote/app` | Console WharfMaster |
 | `http://votre-hote/api/status` | Version / InstanceID |
 | `http://votre-hote/api/health` | Santé (docker, compose, `var/`) |
-| `http://votre-hote/api/backup` | Backup ZIP complet admin (SQLite, Compose, Dockerfiles, JWT) |
+| `http://votre-hote/api/backup` | Backup ZIP téléchargé (SQLite, Compose, Dockerfiles, JWT) |
+| `http://votre-hote/api/backups` | Bibliothèque serveur (liste / créer, max 10) |
 
 ---
 
@@ -361,6 +363,7 @@ export WHARFMASTER_AGENT_IMAGE=ghcr.io/mike37510/wharfmaster-agent:2.6.0
 # Backup complet (ZIP : SQLite + Compose + Dockerfiles + JWT)
 curl -fsS -H "Authorization: Bearer $TOKEN" -o backup.zip https://VOTRE-SERVEUR/api/backup
 # Base seule : …/api/backup?format=sqlite
+# Conservé serveur : POST /api/backups · liste GET /api/backups · prepare-restore POST /api/backups/{id}/prepare-restore
 
 # Restauration : arrêter Apache, remplacer var/dockermanager.sqlite, redémarrer
 # Conserver aussi var/jwt.secret (et WM_MASTER_KEY) pour déchiffrer les registres.

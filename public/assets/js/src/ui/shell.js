@@ -20,6 +20,7 @@ export function install() {
     if (r.startsWith('images')) return 'images';
     if (r.startsWith('volumes')) return 'volumes';
     if (r.startsWith('networks')) return 'networks';
+    if (r.startsWith('topology')) return 'topology';
     if (r.startsWith('stacks')) return 'stacks';
     if (r.startsWith('templates')) return 'templates';
     if (r.startsWith('activity')) return 'activity';
@@ -91,6 +92,16 @@ export function install() {
         ],
         tips: ['Attacher un conteneur à un réseau se fait aussi depuis la fiche conteneur.'],
       },
+      topology: {
+        title: 'Aide topologie',
+        sub: 'Graphe global de l’infra',
+        rows: [
+          ['Source', 'Données via GET /api/topology (nœuds, stacks, réseaux, conteneurs).'],
+          ['Déplier', 'Double-clic (ou panneau latéral) pour ouvrir / fermer un nœud.'],
+          ['Navigation', 'Glisser pour déplacer, molette pour zoomer.'],
+        ],
+        tips: ['Scope personnel force le filtre même pour un admin.', 'Les conteneurs hors stack apparaissent sous leurs réseaux.'],
+      },
       stacks: {
         title: 'Aide stacks Compose',
         sub: 'Déploiement, planification et export',
@@ -133,7 +144,7 @@ export function install() {
           ['Métriques', 'Fenêtre des courbes + rétention SQLite.'],
           ['Backup', 'Export ZIP / SQLite + analyse d’archive avant restauration.'],
         ],
-        tips: ['Le backup contient secrets JWT et données — conservez-le hors serveur.', 'L’analyse ZIP ne restaure rien automatiquement.'],
+        tips: ['Créer et conserver garde les 10 derniers ZIP sur le serveur.', 'Préparer restauration = staging + checklist, sans écraser SQLite/JWT en live.'],
       },
       'settings-auth': {
         title: 'Aide authentification',
@@ -306,6 +317,7 @@ export function install() {
       ['volumes', 'Volumes'],
       ['images', 'Images'],
       ['networks', 'Réseaux'],
+      ['topology', 'Topologie'],
       ['templates', 'Templates'],
       ['activity', 'Journaux'],
       ['settings', 'Paramètres'],
@@ -917,6 +929,7 @@ export function install() {
       images: '<svg viewBox="0 0 24 24" fill="none"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5" fill="currentColor" opacity=".2" stroke="currentColor" stroke-width="1.6"/><circle cx="9" cy="10" r="2" fill="currentColor"/><path d="M4.5 16.5l4.2-4.2a1.4 1.4 0 012 0L14 16l2.2-2.2a1.4 1.4 0 012 0l1.3 1.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
       volumes: '<svg viewBox="0 0 24 24" fill="none"><ellipse cx="12" cy="6.5" rx="6.5" ry="2.6" fill="currentColor" opacity=".25" stroke="currentColor" stroke-width="1.6"/><path d="M5.5 6.5v11c0 1.4 2.9 2.6 6.5 2.6s6.5-1.2 6.5-2.6v-11" stroke="currentColor" stroke-width="1.6"/><ellipse cx="12" cy="12" rx="6.5" ry="2.6" stroke="currentColor" stroke-width="1.4" opacity=".7"/><ellipse cx="12" cy="17.5" rx="6.5" ry="2.6" stroke="currentColor" stroke-width="1.4" opacity=".55"/></svg>',
       networks: '<svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="6.5" r="2.6" fill="currentColor" opacity=".25" stroke="currentColor" stroke-width="1.6"/><circle cx="6.2" cy="16.8" r="2.6" fill="currentColor" opacity=".25" stroke="currentColor" stroke-width="1.6"/><circle cx="17.8" cy="16.8" r="2.6" fill="currentColor" opacity=".25" stroke="currentColor" stroke-width="1.6"/><path d="M10.2 8.4L7.6 14.4M13.8 8.4l2.6 6M8.8 16.8h6.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
+      topology: '<svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="2.4" fill="currentColor"/><circle cx="5" cy="7" r="2" fill="currentColor" opacity=".85"/><circle cx="19" cy="7" r="2" fill="currentColor" opacity=".85"/><circle cx="5" cy="17" r="2" fill="currentColor" opacity=".85"/><circle cx="19" cy="17" r="2" fill="currentColor" opacity=".85"/><path d="M7 7.8L10.2 10.6M17 7.8l-3.2 2.8M7 16.2l3.2-2.8M17 16.2l-3.2-2.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>',
       settings: '<svg viewBox="0 0 16 16"><path d="M6.5 1h3l.4 2.1a5 5 0 011.4.8L13.5 3l1.5 2.6-1.7 1.2a5 5 0 010 1.6l1.7 1.2L13.5 13l-2.2-.9a5 5 0 01-1.4.8L9.5 15h-3l-.4-2.1a5 5 0 01-1.4-.8L2.5 13 1 10.4l1.7-1.2a5 5 0 010-1.6L1 6.4 2.5 3.8l2.2.9a5 5 0 011.4-.8L6.5 1zM8 6a2 2 0 100 4 2 2 0 000-4z"/></svg>',
       users: '<svg viewBox="0 0 16 16"><path d="M8 8a3 3 0 100-6 3 3 0 000 6zm-5 6v-1a4 4 0 014-4h2a4 4 0 014 4v1H3zm10-7a2 2 0 100-4 2 2 0 000 4zm1 7v-1a4.9 4.9 0 00-1.5-3.5A4 4 0 0115 13v1h-1z"/></svg>',
       teams: '<svg viewBox="0 0 16 16"><path d="M8 8a3 3 0 100-6 3 3 0 000 6zm-5 6v-1a4 4 0 014-4h2a4 4 0 014 4v1H3zm10-7a2 2 0 100-4 2 2 0 000 4zm1 7v-1a4.9 4.9 0 00-1.5-3.5A4 4 0 0115 13v1h-1z"/><path d="M1 5.5A1.5 1.5 0 012.5 4h1a.5.5 0 010 1h-1a.5.5 0 00-.5.5v1a.5.5 0 01-1 0v-1z"/></svg>',

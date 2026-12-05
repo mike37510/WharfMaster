@@ -28,6 +28,7 @@ use App\Stack\ComposeDeployer;
 use App\Stack\ImageUpdateChecker;
 use App\Storage\Database;
 use App\Storage\Repositories;
+use App\Backup\BackupStore;
 use App\Template\EphemeralPortPinner;
 
 /**
@@ -1173,6 +1174,108 @@ final class AppContext
             }
         }
         return $tmp;
+    }
+
+    public function backupStore(): BackupStore
+    {
+        $varDir = (string) ($this->config['var_dir'] ?? dirname((string) ($this->config['sqlite_path'] ?? '')));
+        return new BackupStore($varDir);
+    }
+
+    /**
+     * Build a full backup ZIP on disk. Caller must unlink the returned path if not kept.
+     *
+     * @param array{id?:int,username?:string,role?:int} $user
+     * @return array{path:string,stamp:string,rootName:string,filename:string,fileCount:int,bytes:int}
+     */
+    public function buildFullBackupZipFile(array $user): array
+    {
+        if (!class_exists(\ZipArchive::class)) {
+            throw new \RuntimeException('Extension PHP zip indisponible — utilisez ?format=sqlite', 500);
+        }
+
+        $stamp = date('Ymd-His');
+        $rootName = 'wharfmaster-backup-' . $stamp;
+        $zipPath = sys_get_temp_dir() . '/' . $rootName . '-' . bin2hex(random_bytes(4)) . '.zip';
+        $sqliteTmp = null;
+
+        try {
+            $sqliteTmp = $this->snapshotSqliteFile();
+            $zip = new \ZipArchive();
+            if ($zip->open($zipPath, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) !== true) {
+                throw new \RuntimeException('Impossible de créer l’archive ZIP', 500);
+            }
+
+            $files = [];
+            $zip->addFile($sqliteTmp, $rootName . '/database/dockermanager.sqlite');
+            $files[] = 'database/dockermanager.sqlite';
+
+            $jwtFile = dirname((string) $this->config['sqlite_path']) . '/jwt.secret';
+            if (is_file($jwtFile)) {
+                $zip->addFile($jwtFile, $rootName . '/secrets/jwt.secret');
+                $files[] = 'secrets/jwt.secret';
+            }
+
+            $composeDir = (string) ($this->config['compose_dir'] ?? '');
+            if ($composeDir !== '' && is_dir($composeDir)) {
+                $added = $this->zipAddDirectory($zip, $composeDir, $rootName . '/compose');
+                $files = array_merge($files, $added);
+            }
+
+            $dfDir = (string) ($this->config['dockerfiles_dir'] ?? '');
+            if ($dfDir !== '' && is_dir($dfDir)) {
+                $added = $this->zipAddDirectory($zip, $dfDir, $rootName . '/dockerfiles');
+                $files = array_merge($files, $added);
+            }
+
+            $settings = $this->formatSettings();
+            $meta = [
+                'app' => 'WharfMaster',
+                'version' => $this->config['version'] ?? null,
+                'createdAt' => date('c'),
+                'createdBy' => $user['username'] ?? null,
+                'format' => 1,
+                'contents' => $files,
+                'settings' => $settings,
+                'config' => [
+                    'app_name' => $this->config['app_name'] ?? 'WharfMaster',
+                    'version' => $this->config['version'] ?? null,
+                    'agent_image' => $this->config['agent_image'] ?? null,
+                    'docker_api_version' => $this->config['docker_api_version'] ?? null,
+                    'compose_dir' => 'var/compose',
+                    'dockerfiles_dir' => 'var/dockerfiles',
+                    'sqlite_path' => 'var/dockermanager.sqlite',
+                ],
+                'notes' => [
+                    'Includes users, endpoints/agents, stacks metadata, registries, audit, metrics, settings (SQLite).',
+                    'Includes on-disk Compose projects and saved Dockerfiles.',
+                    'Includes jwt.secret — keep the archive private.',
+                    'Docker container filesystem / volumes on hosts are NOT included.',
+                ],
+            ];
+            $zip->addFromString(
+                $rootName . '/MANIFEST.json',
+                json_encode($meta, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?: '{}'
+            );
+            $zip->addFromString($rootName . '/RESTORE.md', $this->backupRestoreGuide($stamp));
+            $zip->close();
+
+            return [
+                'path' => $zipPath,
+                'stamp' => $stamp,
+                'rootName' => $rootName,
+                'filename' => $rootName . '.zip',
+                'fileCount' => count($files),
+                'bytes' => (int) filesize($zipPath),
+            ];
+        } catch (\Throwable $e) {
+            @unlink($zipPath);
+            throw $e;
+        } finally {
+            if ($sqliteTmp !== null) {
+                @unlink($sqliteTmp);
+            }
+        }
     }
 
     public function zipAddDirectory(\ZipArchive $zip, string $dir, string $zipPrefix): array

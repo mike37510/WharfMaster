@@ -4,12 +4,28 @@ Toutes les dates sont en UTC+1.
 
 ## Unreleased
 
+## [2.6.1] — 2026-12-05
+
+### Ajouté
+- **Topologie globale** (`#topology`) : graphe force multi-nœuds (API `GET /api/topology`) — dépliage Stacks / Hors stack / Réseaux / Volumes, panneau détail, filtres par type + recherche nom
+- **API** `GET /api/topology` : agrège nœuds, stacks, réseaux, volumes nommés, conteneurs et liens (`container_network`, `container_volume`, …) — `endpointId`, `scope=mine`, `includeStopped`
+- **Sauvegardes stockées** : conserver les 10 derniers ZIP côté serveur + préparation de restauration assistée (staging / commandes) depuis Paramètres
+
 ### Changé
 - Aide : boutons textuels remplacés par un `?` discret sur **toutes** les pages
 - Conteneurs : un **admin** voit aussi les conteneurs démarrés hors WharfMaster (CLI / Compose externe) ; les users restent en `scope=mine`
+- Paramètres backup : dates / actions des backups conservés plus lisibles
+
+### Corrigé
+- `GET /api/topology?scope=mine` : plus d’erreur 500 (`legacyOwnerFromLabels`)
+- Panneau détail topologie : plus de débordement (image, ports, chips)
 
 ### Docs
-- README + DOCUMENTATION alignés sur 2.6 (templates versions/duplication, backup inspect, scope multi-user, aide `?`)
+- README + DOCUMENTATION alignés sur 2.6.1 (topologie UI/API, volumes dans le graphe, backup stocké)
+- DOCUMENTATION : section **Topologie** — auth, query, schéma JSON, liens, erreurs
+
+### Compatibilité
+- Image / tag agent par défaut : **`wharfmaster-agent:2.6.0`** (inchangé)
 
 ## [2.6.0] — 2026-12-04
 

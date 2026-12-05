@@ -426,98 +426,189 @@ final class SystemController extends BaseController
      */
     public function downloadFullBackupZip(Request $request, array $user): Response
     {
-        if (!class_exists(\ZipArchive::class)) {
-            return Response::error('Extension PHP zip indisponible — utilisez ?format=sqlite', 500);
-        }
-
-        $stamp = date('Ymd-His');
-        $rootName = 'wharfmaster-backup-' . $stamp;
-        $zipPath = sys_get_temp_dir() . '/' . $rootName . '-' . bin2hex(random_bytes(4)) . '.zip';
-        $sqliteTmp = null;
-
         try {
-            $sqliteTmp = $this->snapshotSqliteFile();
-            $zip = new \ZipArchive();
-            if ($zip->open($zipPath, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) !== true) {
-                throw new \RuntimeException('Impossible de créer l’archive ZIP', 500);
-            }
-
-            $files = [];
-            $zip->addFile($sqliteTmp, $rootName . '/database/dockermanager.sqlite');
-            $files[] = 'database/dockermanager.sqlite';
-
-            $jwtFile = dirname((string) $this->config['sqlite_path']) . '/jwt.secret';
-            if (is_file($jwtFile)) {
-                $zip->addFile($jwtFile, $rootName . '/secrets/jwt.secret');
-                $files[] = 'secrets/jwt.secret';
-            }
-
-            $composeDir = (string) ($this->config['compose_dir'] ?? '');
-            if ($composeDir !== '' && is_dir($composeDir)) {
-                $added = $this->zipAddDirectory($zip, $composeDir, $rootName . '/compose');
-                $files = array_merge($files, $added);
-            }
-
-            $dfDir = (string) ($this->config['dockerfiles_dir'] ?? '');
-            if ($dfDir !== '' && is_dir($dfDir)) {
-                $added = $this->zipAddDirectory($zip, $dfDir, $rootName . '/dockerfiles');
-                $files = array_merge($files, $added);
-            }
-
-            $settings = $this->formatSettings();
-            $meta = [
-                'app' => 'WharfMaster',
-                'version' => $this->config['version'] ?? null,
-                'createdAt' => date('c'),
-                'createdBy' => $user['username'] ?? null,
-                'format' => 1,
-                'contents' => $files,
-                'settings' => $settings,
-                'config' => [
-                    'app_name' => $this->config['app_name'] ?? 'WharfMaster',
-                    'version' => $this->config['version'] ?? null,
-                    'agent_image' => $this->config['agent_image'] ?? null,
-                    'docker_api_version' => $this->config['docker_api_version'] ?? null,
-                    'compose_dir' => 'var/compose',
-                    'dockerfiles_dir' => 'var/dockerfiles',
-                    'sqlite_path' => 'var/dockermanager.sqlite',
-                ],
-                'notes' => [
-                    'Includes users, endpoints/agents, stacks metadata, registries, audit, metrics, settings (SQLite).',
-                    'Includes on-disk Compose projects and saved Dockerfiles.',
-                    'Includes jwt.secret — keep the archive private.',
-                    'Docker container filesystem / volumes on hosts are NOT included.',
-                ],
-            ];
-            $zip->addFromString(
-                $rootName . '/MANIFEST.json',
-                json_encode($meta, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?: '{}'
-            );
-            $zip->addFromString($rootName . '/RESTORE.md', $this->backupRestoreGuide($stamp));
-            $zip->close();
-
-            $blob = (string) file_get_contents($zipPath);
+            $built = $this->buildFullBackupZipFile($user);
+            $blob = (string) file_get_contents($built['path']);
+            @unlink($built['path']);
             $this->audit($user, 'backup.download', 'Téléchargement backup complet (ZIP)', $request, [
                 'format' => 'zip',
                 'bytes' => strlen($blob),
-                'files' => count($files),
+                'files' => $built['fileCount'],
             ]);
-
             return new Response(200, $blob, [
                 'Content-Type' => 'application/zip',
-                'Content-Disposition' => 'attachment; filename="' . $rootName . '.zip"',
+                'Content-Disposition' => 'attachment; filename="' . $built['filename'] . '"',
                 'Cache-Control' => 'no-store',
                 'Content-Security-Policy' => "default-src 'none'",
             ]);
         } catch (\Throwable $e) {
             $status = $e->getCode() >= 400 && $e->getCode() < 600 ? (int) $e->getCode() : 500;
             return Response::error($e->getMessage() !== '' ? $e->getMessage() : 'Échec du backup', $status);
-        } finally {
-            if ($sqliteTmp !== null) {
-                @unlink($sqliteTmp);
-            }
-            @unlink($zipPath);
         }
+    }
+
+    /** @param array{id:int,username:string,role:int} $user */
+    public function listStoredBackups(array $user): Response
+    {
+        if ($err = $this->requireAdmin($user)) {
+            return $err;
+        }
+        $items = $this->backupStore()->list();
+        return Response::json([
+            'Keep' => \App\Backup\BackupStore::KEEP,
+            'Count' => count($items),
+            'Items' => array_map(fn (array $row): array => $this->formatStoredBackup($row), $items),
+        ]);
+    }
+
+    /**
+     * Create a ZIP and keep it under var/backups (prune to last 10).
+     *
+     * @param array{id:int,username:string,role:int} $user
+     */
+    public function createStoredBackup(Request $request, array $user): Response
+    {
+        if ($err = $this->requireAdmin($user)) {
+            return $err;
+        }
+        try {
+            $built = $this->buildFullBackupZipFile($user);
+            $item = $this->backupStore()->register($built['path'], [
+                'stamp' => $built['stamp'],
+                'filename' => $built['filename'],
+                'createdAt' => time(),
+                'createdBy' => (string) ($user['username'] ?? ''),
+                'format' => 'zip',
+                'version' => (string) ($this->config['version'] ?? ''),
+                'fileCount' => $built['fileCount'],
+            ]);
+            $this->audit($user, 'backup.store', 'Backup créé et conservé sur le serveur', $request, [
+                'id' => $item['id'] ?? null,
+                'filename' => $item['filename'] ?? null,
+                'bytes' => $item['size'] ?? null,
+            ]);
+            return Response::json($this->formatStoredBackup($item), 201);
+        } catch (\Throwable $e) {
+            $status = $e->getCode() >= 400 && $e->getCode() < 600 ? (int) $e->getCode() : 500;
+            return Response::error($e->getMessage() !== '' ? $e->getMessage() : 'Échec du backup', $status);
+        }
+    }
+
+    /** @param array{id:int,username:string,role:int} $user */
+    public function downloadStoredBackup(string $id, Request $request, array $user): Response
+    {
+        if ($err = $this->requireAdmin($user)) {
+            return $err;
+        }
+        $store = $this->backupStore();
+        $item = $store->get($id);
+        if (!$item) {
+            return Response::error('Backup introuvable', 404);
+        }
+        try {
+            $path = $store->pathFor($item);
+        } catch (\Throwable $e) {
+            $status = $e->getCode() >= 400 && $e->getCode() < 600 ? (int) $e->getCode() : 500;
+            return Response::error($e->getMessage(), $status);
+        }
+        $blob = (string) file_get_contents($path);
+        $this->audit($user, 'backup.download.stored', 'Téléchargement d’un backup conservé', $request, [
+            'id' => $id,
+            'filename' => $item['filename'] ?? null,
+            'bytes' => strlen($blob),
+        ]);
+        return new Response(200, $blob, [
+            'Content-Type' => 'application/zip',
+            'Content-Disposition' => 'attachment; filename="' . (string) ($item['filename'] ?? 'backup.zip') . '"',
+            'Cache-Control' => 'no-store',
+            'Content-Security-Policy' => "default-src 'none'",
+        ]);
+    }
+
+    /** @param array{id:int,username:string,role:int} $user */
+    public function deleteStoredBackup(string $id, Request $request, array $user): Response
+    {
+        if ($err = $this->requireAdmin($user)) {
+            return $err;
+        }
+        if (!$this->backupStore()->delete($id)) {
+            return Response::error('Backup introuvable', 404);
+        }
+        $this->audit($user, 'backup.delete', 'Suppression d’un backup conservé', $request, ['id' => $id]);
+        return Response::json(['Ok' => true, 'Id' => $id]);
+    }
+
+    /** @param array{id:int,username:string,role:int} $user */
+    public function inspectStoredBackup(string $id, Request $request, array $user): Response
+    {
+        if ($err = $this->requireAdmin($user)) {
+            return $err;
+        }
+        $store = $this->backupStore();
+        $item = $store->get($id);
+        if (!$item) {
+            return Response::error('Backup introuvable', 404);
+        }
+        try {
+            $path = $store->pathFor($item);
+            $result = $store->inspectZip($path, (string) ($item['filename'] ?? 'backup.zip'), $this->backupRestoreGuide('stored'));
+        } catch (\Throwable $e) {
+            $status = $e->getCode() >= 400 && $e->getCode() < 600 ? (int) $e->getCode() : 500;
+            return Response::error($e->getMessage(), $status);
+        }
+        $this->audit($user, 'backup.inspect.stored', 'Analyse d’un backup conservé', $request, [
+            'id' => $id,
+            'errors' => $result['Errors'] ?? [],
+            'warnings' => $result['Warnings'] ?? [],
+        ]);
+        $result['Id'] = $id;
+        return Response::json($result);
+    }
+
+    /**
+     * Extract stored backup into restore-staging and return checklist (does not touch live DB/JWT).
+     *
+     * @param array{id:int,username:string,role:int} $user
+     */
+    public function prepareStoredRestore(string $id, Request $request, array $user): Response
+    {
+        if ($err = $this->requireAdmin($user)) {
+            return $err;
+        }
+        $varDir = (string) ($this->config['var_dir'] ?? dirname((string) ($this->config['sqlite_path'] ?? '')));
+        try {
+            $prepared = $this->backupStore()->prepareRestore($id, $varDir, $this->backupRestoreGuide('prepare'));
+        } catch (\Throwable $e) {
+            $status = $e->getCode() >= 400 && $e->getCode() < 600 ? (int) $e->getCode() : 500;
+            return Response::error($e->getMessage(), $status);
+        }
+        $this->audit($user, 'backup.prepare_restore', 'Préparation restauration assistée (staging)', $request, [
+            'id' => $id,
+            'stagingPath' => $prepared['stagingPath'] ?? null,
+            'errors' => $prepared['errors'] ?? [],
+            'warnings' => $prepared['warnings'] ?? [],
+        ]);
+        return Response::json([
+            'Ok' => ($prepared['errors'] ?? []) === [],
+            'Id' => $id,
+            'LiveUntouched' => true,
+            'StagingPath' => $prepared['stagingPath'],
+            'RootPrefix' => $prepared['rootPrefix'],
+            'EntryCount' => count($prepared['entries'] ?? []),
+            'EntriesPreview' => array_slice($prepared['entries'] ?? [], 0, 30),
+            'Manifest' => $prepared['manifest'],
+            'Warnings' => $prepared['warnings'],
+            'Errors' => $prepared['errors'],
+            'RestoreGuide' => $prepared['restoreGuide'],
+            'Commands' => $prepared['commands'],
+            'Checklist' => [
+                'Arrêter WharfMaster (conteneur ou service).',
+                'Exécuter les commandes préparées pour remplacer SQLite / jwt.secret / compose / dockerfiles.',
+                'Redémarrer WharfMaster.',
+                'Vérifier la connexion et les stacks.',
+                'Les fichiers live n’ont PAS été modifiés par cette préparation.',
+            ],
+        ]);
     }
 
     /** @param array{id:int,username:string,role:int} $user */
@@ -525,9 +616,6 @@ final class SystemController extends BaseController
     {
         if ($err = $this->requireAdmin($user)) {
             return $err;
-        }
-        if (!class_exists(\ZipArchive::class)) {
-            return Response::error('Extension PHP zip indisponible sur le serveur', 500);
         }
         $file = $request->file('backup');
         if (!$file || (int) ($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
@@ -538,85 +626,42 @@ final class SystemController extends BaseController
             return Response::error('Upload backup invalide', 400);
         }
 
-        $zip = new \ZipArchive();
-        if ($zip->open($tmp) !== true) {
-            return Response::error('Archive ZIP illisible', 400);
-        }
-        $warnings = [];
-        $errors = [];
-        $entries = [];
-        $manifest = null;
-        $restoreMd = '';
-        $rootPrefix = '';
-        for ($i = 0; $i < $zip->numFiles; $i++) {
-            $name = (string) $zip->getNameIndex($i);
-            if ($name === '') {
-                continue;
-            }
-            $entries[] = $name;
-            if ($rootPrefix === '' && str_contains($name, '/')) {
-                $rootPrefix = explode('/', $name, 2)[0] . '/';
-            }
-        }
-        foreach (['MANIFEST.json', 'RESTORE.md', 'database/dockermanager.sqlite'] as $required) {
-            $needle = $rootPrefix . $required;
-            if ($zip->locateName($needle) === false) {
-                $errors[] = 'Entrée manquante: ' . $required;
-            }
-        }
-        $manifestRaw = $rootPrefix !== '' ? $zip->getFromName($rootPrefix . 'MANIFEST.json') : false;
-        if ($manifestRaw === false) {
-            $manifestRaw = $zip->getFromName('MANIFEST.json');
-        }
-        if ($manifestRaw !== false) {
-            $decoded = json_decode((string) $manifestRaw, true);
-            if (is_array($decoded)) {
-                $manifest = $decoded;
-            } else {
-                $errors[] = 'MANIFEST.json invalide';
-            }
-        }
-        $restoreRaw = $rootPrefix !== '' ? $zip->getFromName($rootPrefix . 'RESTORE.md') : false;
-        if ($restoreRaw === false) {
-            $restoreRaw = $zip->getFromName('RESTORE.md');
-        }
-        if ($restoreRaw !== false) {
-            $restoreMd = (string) $restoreRaw;
-        }
-        $zip->close();
-
-        if ($manifest) {
-            $contents = is_array($manifest['contents'] ?? null) ? $manifest['contents'] : [];
-            if (!in_array('database/dockermanager.sqlite', $contents, true)) {
-                $warnings[] = 'Le manifeste ne liste pas explicitement la base SQLite.';
-            }
-            if (!str_contains(implode("\n", $entries), '/compose/')) {
-                $warnings[] = 'Aucun dossier compose détecté dans cette archive.';
-            }
-            if (!str_contains(implode("\n", $entries), '/dockerfiles/')) {
-                $warnings[] = 'Aucun dossier dockerfiles détecté dans cette archive.';
-            }
+        try {
+            $result = $this->backupStore()->inspectZip(
+                $tmp,
+                (string) ($file['name'] ?? 'backup.zip'),
+                $this->backupRestoreGuide('import')
+            );
+        } catch (\Throwable $e) {
+            $status = $e->getCode() >= 400 && $e->getCode() < 600 ? (int) $e->getCode() : 500;
+            return Response::error($e->getMessage(), $status);
         }
 
         $this->audit($user, 'backup.inspect', 'Analyse d’un backup importé', $request, [
             'filename' => (string) ($file['name'] ?? ''),
             'size' => (int) ($file['size'] ?? 0),
-            'entries' => count($entries),
-            'errors' => $errors,
-            'warnings' => $warnings,
+            'entries' => $result['EntryCount'] ?? 0,
+            'errors' => $result['Errors'] ?? [],
+            'warnings' => $result['Warnings'] ?? [],
         ]);
 
-        return Response::json([
-            'Ok' => $errors === [],
-            'Filename' => (string) ($file['name'] ?? 'backup.zip'),
-            'Size' => (int) ($file['size'] ?? 0),
-            'EntryCount' => count($entries),
-            'Manifest' => $manifest,
-            'Warnings' => $warnings,
-            'Errors' => $errors,
-            'EntriesPreview' => array_slice($entries, 0, 30),
-            'RestoreGuide' => $restoreMd !== '' ? $restoreMd : $this->backupRestoreGuide('import'),
-        ]);
+        return Response::json($result);
+    }
+
+    /** @param array<string, mixed> $row */
+    private function formatStoredBackup(array $row): array
+    {
+        return [
+            'Id' => (string) ($row['id'] ?? ''),
+            'Filename' => (string) ($row['filename'] ?? ''),
+            'Size' => (int) ($row['size'] ?? 0),
+            'CreatedAt' => (int) ($row['createdAt'] ?? 0),
+            'CreatedBy' => (string) ($row['createdBy'] ?? ''),
+            'Format' => (string) ($row['format'] ?? 'zip'),
+            'Sha256' => (string) ($row['sha256'] ?? ''),
+            'Version' => (string) ($row['version'] ?? ''),
+            'FileCount' => (int) ($row['fileCount'] ?? 0),
+        ];
     }
 
     /**

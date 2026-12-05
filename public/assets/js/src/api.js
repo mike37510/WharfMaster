@@ -27,6 +27,38 @@ export const Api = (() => {
     return getEndpointId() === 0;
   }
 
+  async function downloadBinary(url, fallbackName, accept) {
+    const headers = { Accept: accept || 'application/zip' };
+    const token = getToken();
+    if (token) headers.Authorization = 'Bearer ' + token;
+    const res = await fetch(url, { headers });
+    if (!res.ok) {
+      let msg = res.statusText;
+      try {
+        const data = await res.json();
+        if (data && data.message) msg = data.message;
+      } catch (_) {
+        try { msg = await res.text() || msg; } catch (__) {}
+      }
+      const err = new Error(msg || 'Téléchargement impossible');
+      err.status = res.status;
+      throw err;
+    }
+    const blob = await res.blob();
+    const cd = res.headers.get('Content-Disposition') || '';
+    const m = cd.match(/filename="?([^";]+)"?/i);
+    const filename = (m && m[1]) || fallbackName;
+    const objectUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objectUrl;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 2000);
+    return { filename, size: blob.size };
+  }
+
   async function request(path, options = {}) {
     const headers = Object.assign({ Accept: 'application/json' }, options.headers || {});
     const token = getToken();
@@ -99,44 +131,44 @@ export const Api = (() => {
     updateSettings: (payload) =>
       request('/api/settings', { method: 'PUT', body: JSON.stringify(payload) }),
     diagnostics: () => request('/api/system/diagnostics'),
+    /** Aggregated infra graph (endpoints, stacks, networks, containers, links). */
+    topology: (opts = {}) => {
+      const q = new URLSearchParams();
+      if (opts.endpointId != null && Number(opts.endpointId) > 0) {
+        q.set('endpointId', String(opts.endpointId));
+      }
+      if (opts.scope) q.set('scope', String(opts.scope));
+      if (opts.includeStopped === false || opts.includeStopped === 0 || opts.includeStopped === '0') {
+        q.set('includeStopped', '0');
+      }
+      const qs = q.toString();
+      return request(`/api/topology${qs ? `?${qs}` : ''}`);
+    },
     inspectBackup: (file) => {
       const fd = new FormData();
       fd.append('backup', file);
       return request('/api/backup/inspect', { method: 'POST', body: fd });
     },
+    listStoredBackups: () => request('/api/backups'),
+    createStoredBackup: () => request('/api/backups', { method: 'POST', body: '{}' }),
+    deleteStoredBackup: (id) => request(`/api/backups/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    inspectStoredBackup: (id) =>
+      request(`/api/backups/${encodeURIComponent(id)}/inspect`, { method: 'POST', body: '{}' }),
+    prepareStoredRestore: (id) =>
+      request(`/api/backups/${encodeURIComponent(id)}/prepare-restore`, { method: 'POST', body: '{}' }),
     /** Full ZIP backup (admin). Triggers browser download. */
     downloadBackup: async (format = 'zip') => {
       const q = format && format !== 'zip' ? `?format=${encodeURIComponent(format)}` : '';
-      const headers = { Accept: format === 'sqlite' ? 'application/x-sqlite3' : 'application/zip' };
-      const token = getToken();
-      if (token) headers.Authorization = 'Bearer ' + token;
-      const res = await fetch(`/api/backup${q}`, { headers });
-      if (!res.ok) {
-        let msg = res.statusText;
-        try {
-          const data = await res.json();
-          if (data && data.message) msg = data.message;
-        } catch (_) {
-          try { msg = await res.text() || msg; } catch (__) {}
-        }
-        const err = new Error(msg || 'Backup impossible');
-        err.status = res.status;
-        throw err;
-      }
-      const blob = await res.blob();
-      const cd = res.headers.get('Content-Disposition') || '';
-      const m = cd.match(/filename="?([^";]+)"?/i);
-      const filename = (m && m[1]) || `wharfmaster-backup.${format === 'sqlite' ? 'sqlite' : 'zip'}`;
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 2000);
-      return { filename, size: blob.size };
+      const accept = format === 'sqlite' ? 'application/x-sqlite3' : 'application/zip';
+      const fallback = `wharfmaster-backup.${format === 'sqlite' ? 'sqlite' : 'zip'}`;
+      return downloadBinary(`/api/backup${q}`, fallback, accept);
     },
+    downloadStoredBackup: (id) =>
+      downloadBinary(
+        `/api/backups/${encodeURIComponent(id)}/download`,
+        'wharfmaster-backup.zip',
+        'application/zip'
+      ),
     users: () => request('/api/users'),
     usersDirectory: () => request('/api/users/directory'),
     createUser: (Username, Password, Role = 2) =>

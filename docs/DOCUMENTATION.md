@@ -1,6 +1,6 @@
 # WharfMaster — Documentation
 
-Guide d’utilisation de la console et de l’**API HTTP**. Version applicative : **2.6.0**.
+Guide d’utilisation de la console et de l’**API HTTP**. Version applicative : **2.6.1**.
 
 | | |
 |---|---|
@@ -237,7 +237,7 @@ https://votre-serveur/api
 - JSON : `Content-Type: application/json`
 - Erreurs : `{ "message": "…" }` + code HTTP
 - Alignement **Portainer CE** sur de nombreux chemins
-- Extensions WharfMaster additives : `/api/acls`, `/api/shares`, `/api/schedules`, `/api/metrics/*`, diagnostics, scans Trivy, updates d’images, etc.
+- Extensions WharfMaster additives : `/api/topology`, `/api/acls`, `/api/shares`, `/api/schedules`, `/api/metrics/*`, diagnostics, scans Trivy, updates d’images, etc.
 
 ### Exemple de session
 
@@ -308,6 +308,7 @@ Le reverse-proxy (npmplus, nginx, Traefik…) doit transmettre `Upgrade` et `Con
 |---------|--------|-------------|
 | GET | `/api/endpoints` | Liste (+ `AccessRole`) |
 | GET/PUT | `/api/endpoints/{id}` | Détail / policies CE |
+| GET | `/api/topology` | Graphe d’infra agrégé (nœuds, stacks, réseaux, volumes, conteneurs, liens) — `endpointId`, `scope=mine`, `includeStopped=1` |
 | GET | `/api/nodes` | Liste enrichie (admin) |
 | POST | `/api/nodes/join-token` | Commande + token |
 | GET/POST | `/api/nodes/agent-bundle` | Pack ZIP agent |
@@ -325,6 +326,160 @@ POST /api/shares
 ```
 
 Une stack partagée donne accès aux conteneurs / volumes / réseaux Compose du même projet.
+
+### Topologie — `GET /api/topology`
+
+Endpoint **extension WharfMaster** (hors contrat Portainer CE). Agrège nœuds, stacks Compose, réseaux / volumes Docker, conteneurs et relations en **un seul JSON** (console `#topology`, automatisation).
+
+#### Auth
+
+Comme le reste de l’API authentifiée :
+
+- `Authorization: Bearer <jwt>` (via `POST /api/auth`)
+- ou `X-API-Key: ptr_<48 hex>` (Profil → clés API)
+
+Les **ACL nœud**, l’ownership SQLite et les **partages** s’appliquent comme pour les listes Docker / stacks. Un user non-admin ne voit que ses ressources (et celles partagées).
+
+#### Query string
+
+| Paramètre | Défaut | Description |
+|-----------|--------|-------------|
+| `endpointId` | *(tous)* | Limite à un nœud (`Id` Portainer / WharfMaster). Absent ou `0` = tous les nœuds accessibles. |
+| `scope` | *(vide)* | `mine` : force le filtre propriétaire **même pour un admin** (comme le dashboard). |
+| `includeStopped` | `1` | `1` / `true` : inclut les conteneurs arrêtés. `0` / `false` / `no` : uniquement `running`. |
+
+#### Exemple
+
+```bash
+# Toute l’infra visible par la clé API
+curl -fsS -H "X-API-Key: $API_KEY" \
+  "https://SERVEUR/api/topology" | jq '{endpoints, stacks: (.stacks|length), containers: (.containers|length)}'
+
+# Un nœud, conteneurs running uniquement
+curl -fsS -H "Authorization: Bearer $TOKEN" \
+  "https://SERVEUR/api/topology?endpointId=1&includeStopped=0"
+
+# Scope personnel (admin inclus)
+curl -fsS -H "X-API-Key: $API_KEY" \
+  "https://SERVEUR/api/topology?scope=mine"
+```
+
+#### Réponse `200`
+
+```json
+{
+  "generatedAt": "2026-12-05T16:20:00+00:00",
+  "endpoints": [
+    { "id": 1, "name": "local", "kind": "local", "status": 1 }
+  ],
+  "stacks": [
+    { "id": 12, "name": "webapp", "endpointId": 1, "status": 1 }
+  ],
+  "networks": [
+    {
+      "id": "a1b2c3…",
+      "name": "webapp_default",
+      "endpointId": 1,
+      "driver": "bridge",
+      "subnet": "172.18.0.0/16",
+      "gateway": "172.18.0.1"
+    }
+  ],
+  "containers": [
+    {
+      "id": "f0e1d2…",
+      "name": "webapp-nginx-1",
+      "endpointId": 1,
+      "state": "running",
+      "image": "nginx:alpine",
+      "stackName": "webapp",
+      "networks": [
+        { "id": "a1b2c3…", "name": "webapp_default", "ip": "172.18.0.2" }
+      ],
+      "ports": [
+        { "public": 8080, "private": 80, "type": "tcp", "ip": "0.0.0.0" }
+      ],
+      "volumes": [
+        { "source": "/data", "destination": "/usr/share/nginx/html", "type": "bind" }
+      ]
+    }
+  ],
+  "links": [
+    { "type": "endpoint_stack", "from": "e:1", "to": "s:12" },
+    { "type": "stack_container", "from": "s:12", "to": "c:f0e1d2…" },
+    { "type": "container_network", "from": "c:f0e1d2…", "to": "n:a1b2c3…" }
+  ]
+}
+```
+
+#### Champs
+
+| Champ | Type | Description |
+|-------|------|-------------|
+| `generatedAt` | string | Horodatage ISO-8601 (UTC) de la génération |
+| `endpoints[]` | array | Nœuds Docker accessibles |
+| `endpoints[].id` | int | Id endpoint WharfMaster |
+| `endpoints[].name` | string | Nom affiché (`node_name` / `name`) |
+| `endpoints[].kind` | string | `local` ou `agent` |
+| `endpoints[].status` | int | `1` = joignable (ping OK), `2` = down / désactivé |
+| `stacks[]` | array | Stacks Compose enregistrées |
+| `stacks[].id` | int | Id stack |
+| `stacks[].name` | string | Nom projet Compose |
+| `stacks[].endpointId` | int | Nœud de déploiement |
+| `stacks[].status` | int | Statut stack WharfMaster (`1` active, `2` stopped, …) |
+| `networks[]` | array | Réseaux Engine (filtrés ownership si non-admin / `scope=mine`) |
+| `networks[].id` | string | Id réseau Docker |
+| `networks[].name` | string | Nom |
+| `networks[].endpointId` | int | Nœud |
+| `networks[].driver` | string | Ex. `bridge`, `overlay` |
+| `networks[].subnet` | string | Premier subnet IPAM (peut être vide) |
+| `networks[].gateway` | string | Gateway IPAM (peut être vide) |
+| `containers[]` | array | Conteneurs (liste Engine + labels Compose) |
+| `containers[].id` | string | Id conteneur Docker (complet) |
+| `containers[].name` | string | Nom sans `/` initial |
+| `containers[].endpointId` | int | Nœud |
+| `containers[].state` | string | Ex. `running`, `exited` |
+| `containers[].image` | string | Image / tag |
+| `containers[].stackName` | string\|null | Label `com.docker.compose.project` si présent |
+| `containers[].networks[]` | array | Attachments : `{ id, name, ip }` |
+| `containers[].ports[]` | array | `{ public, private, type, ip }` — `public` peut être `null` |
+| `containers[].volumes[]` | array | Mounts : `{ source, destination, type, name?, rw }` |
+| `volumes[]` | array | Volumes Docker **nommés** montés par au moins un conteneur listé |
+| `volumes[].id` | string | Id stable `v:{endpointId}:{name}` |
+| `volumes[].name` | string | Nom volume Engine |
+| `volumes[].endpointId` | int | Nœud |
+| `volumes[].driver` | string | Ex. `local` |
+| `volumes[].mountpoint` | string | Chemin hôte si connu |
+| `links[]` | array | Arêtes du graphe |
+
+#### Types de `links[]`
+
+| `type` | `from` | `to` | Signification |
+|--------|--------|------|----------------|
+| `endpoint_stack` | `e:{endpointId}` | `s:{stackId}` | Stack déployée sur ce nœud |
+| `stack_container` | `s:{stackId}` | `c:{containerId}` | Conteneur appartenant au projet Compose |
+| `container_network` | `c:{containerId}` | `n:{networkId}` | Conteneur attaché à ce réseau |
+| `container_volume` | `c:{containerId}` | `v:{endpointId}:{name}` | Volume nommé monté (`destination`, `rw` optionnels) |
+
+Préfixes d’identifiants stables : `e:` nœud, `s:` stack, `c:` conteneur, `n:` réseau, `v:` volume.
+
+#### Codes d’erreur
+
+| HTTP | Cas |
+|------|-----|
+| `401` | Pas de JWT / clé, ou clé invalide |
+| `403` | `endpointId` demandé sans ACL / partage sur ce nœud |
+| `404` | `endpointId` inconnu |
+
+Un nœud **injoignable** reste listé dans `endpoints` avec `status: 2` ; ses `networks` / `containers` sont omis (pas d’erreur globale).
+
+#### Notes d’implémentation
+
+- Pas d’équivalent Portainer CE : chemin **WharfMaster-only**.
+- Assemblage serveur (évite N appels client : endpoints + stacks + `containers/json` + `networks`).
+- Les réseaux système `none` / `host` non utilisés sont en général exclus ; `bridge` n’apparaît que s’il est attaché ou seul réseau utile.
+- Lien stack ↔ conteneur : via label Compose `com.docker.compose.project` = `stacks[].name` sur le même `endpointId`.
+- API stable côté contrat ; pas encore branchée dans la console SPA.
 
 ---
 

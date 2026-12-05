@@ -18,6 +18,7 @@ use App\Http\Controllers\StacksController;
 use App\Http\Controllers\SystemController;
 use App\Http\Controllers\TeamsController;
 use App\Http\Controllers\TemplatesController;
+use App\Http\Controllers\TopologyController;
 use App\Http\Controllers\UsersController;
 use App\Http\Controllers\VolumesController;
 use App\Http\Request;
@@ -96,6 +97,7 @@ final class App
         $acls = new AclsController($ctx);
         $nodes = new NodesController($ctx);
         $endpoints = new EndpointsController($ctx);
+        $topology = new TopologyController($ctx);
         $containers = new ContainersController($ctx);
         $images = new ImagesController($ctx);
         $volumes = new VolumesController($ctx);
@@ -148,6 +150,12 @@ final class App
         $R->get('/api/system/diagnostics', fn ($r, $p) => $sys->diagnostics($u($p)));
         $R->get('/api/backup', fn ($r, $p) => $sys->downloadBackup($r, $u($p)));
         $R->post('/api/backup/inspect', fn ($r, $p) => $sys->inspectBackup($r, $u($p)));
+        $R->get('/api/backups', fn ($r, $p) => $sys->listStoredBackups($u($p)));
+        $R->post('/api/backups', fn ($r, $p) => $sys->createStoredBackup($r, $u($p)));
+        $R->get('/api/backups/{id}/download', fn ($r, $p) => $sys->downloadStoredBackup((string) $p['id'], $r, $u($p)));
+        $R->delete('/api/backups/{id}', fn ($r, $p) => $sys->deleteStoredBackup((string) $p['id'], $r, $u($p)));
+        $R->post('/api/backups/{id}/inspect', fn ($r, $p) => $sys->inspectStoredBackup((string) $p['id'], $r, $u($p)));
+        $R->post('/api/backups/{id}/prepare-restore', fn ($r, $p) => $sys->prepareStoredRestore((string) $p['id'], $r, $u($p)));
 
         $R->get('/api/users/directory', fn ($r, $p) => $shares->listDirectory($u($p)));
         $R->get('/api/users', fn ($r, $p) => $users->listUsers($u($p)));
@@ -202,7 +210,9 @@ final class App
                 : $images->scanImage((int) $p['id'], $r, $u($p));
         });
 
-        $R->get('/api/endpoints', function ($r, $p) use ($ctx, $u) {
+                $R->get('/api/topology', fn ($r, $p) => $topology->getTopology($r, $u($p)));
+
+$R->get('/api/endpoints', function ($r, $p) use ($ctx, $u) {
             $user = $u($p);
             $eps = $ctx->endpointAcl->filterEndpoints($user, $ctx->repo->listEndpoints());
             return Response::json(array_map(static function (array $ep) use ($ctx, $user): array {
