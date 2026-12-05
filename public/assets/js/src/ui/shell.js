@@ -1,12 +1,269 @@
 import { bag } from '../bag.js';
 
 export function install() {
+  bag.helpChipHtml = function helpChipHtml(id = 'page-help', title = 'Aide', topic = '') {
+    const topicAttr = topic ? ` data-page-help="${bag.esc(topic)}"` : '';
+    return `<button type="button" class="help-chip" id="${bag.esc(id)}" title="${bag.esc(title)}" aria-label="${bag.esc(title)}"${topicAttr}>?</button>`;
+  };
+
   bag.pageHeader = function pageHeader(_title, withRefresh = true) {
-    if (!withRefresh) return '';
     return `<div class="page-header page-header-tools">
-      <button class="refresh" id="refresh" title="Actualiser">↻</button>
+      ${withRefresh ? '<button class="refresh" id="refresh" title="Actualiser">↻</button>' : ''}
+      ${bag.helpChipHtml()}
     </div>`;
-  }
+  };
+
+  bag.pageHelpTopic = function pageHelpTopic(route = bag.state.route) {
+    const r = String(route || '');
+    if (r === 'dashboard' || r.startsWith('dashboard/')) return 'dashboard';
+    if (r.startsWith('containers')) return 'containers';
+    if (r.startsWith('images')) return 'images';
+    if (r.startsWith('volumes')) return 'volumes';
+    if (r.startsWith('networks')) return 'networks';
+    if (r.startsWith('stacks')) return 'stacks';
+    if (r.startsWith('templates')) return 'templates';
+    if (r.startsWith('activity')) return 'activity';
+    if (r.startsWith('registries')) return 'registries';
+    if (r.startsWith('nodes')) return 'nodes';
+    if (r.startsWith('users')) return 'users';
+    if (r.startsWith('teams')) return 'teams';
+    if (r === 'settings/auth') return 'settings-auth';
+    if (r.startsWith('settings/tests') || r.startsWith('settings/diagnostics')) return 'settings-tests';
+    if (r.startsWith('settings')) return 'settings';
+    if (r.startsWith('profile')) return 'profile';
+    if (r.startsWith('docs')) return 'docs';
+    return 'dashboard';
+  };
+
+  bag.pageHelpContent = function pageHelpContent(topic) {
+    const map = {
+      dashboard: {
+        title: 'Aide tableau de bord',
+        sub: 'Compteurs, courbes et périmètre affiché',
+        rows: [
+          ['Compteurs', 'Instantané de vos ressources visibles (scope utilisateur).'],
+          ['Sparklines', 'Historique récent de ces compteurs pour votre compte.'],
+          ['Ressources hôte', 'CPU / RAM / disque estimés depuis l’échantillonnage dashboard.'],
+          ['Tous les nœuds', 'Agrégat multi-nœud, toujours limité à vos ressources.'],
+        ],
+        tips: ['Le sélecteur de nœud en haut change le périmètre.', 'Cliquez une sparkline pour ouvrir la courbe détaillée.'],
+      },
+      containers: {
+        title: 'Aide conteneurs',
+        sub: 'Liste, actions et partage',
+        rows: [
+          ['Liste', 'Conteneurs visibles pour votre compte sur le nœud sélectionné.'],
+          ['Admin', 'Un administrateur voit aussi les conteneurs démarrés hors WharfMaster (CLI, etc.).'],
+          ['Actions', 'Démarrer, arrêter, redémarrer, logs, console, inspect, supprimer.'],
+          ['Partage', 'Donnez l’accès à un autre utilisateur ou une équipe.'],
+          ['Création', 'Wizard de création avec image, ports, volumes, réseaux.'],
+        ],
+        tips: ['En vue « Tous les nœuds », certaines actions nécessitent de choisir un nœud.', 'Les utilisateurs standards ne voient que leurs conteneurs / partages.'],
+      },
+      images: {
+        title: 'Aide images',
+        sub: 'Catalogue, pull, build et CVE',
+        rows: [
+          ['Liste', 'Images liées à vos conteneurs / scope utilisateur.'],
+          ['Pull', 'Télécharge une image depuis un registre configuré.'],
+          ['Build', 'Construit une image depuis un Dockerfile enregistré.'],
+          ['CVE', 'Scan Trivy si activé dans Paramètres.'],
+        ],
+        tips: ['Les badges de mise à jour utilisent un cache 24 h.'],
+      },
+      volumes: {
+        title: 'Aide volumes',
+        sub: 'Volumes Docker et exploration',
+        rows: [
+          ['Liste', 'Volumes visibles pour votre compte.'],
+          ['Explorer', 'Parcourir / éditer les fichiers d’un volume nommé.'],
+          ['Bind', 'Les chemins bind peuvent aussi apparaître selon la config.'],
+        ],
+        tips: ['Supprimer un volume utilisé par un conteneur échouera tant qu’il est monté.'],
+      },
+      networks: {
+        title: 'Aide réseaux',
+        sub: 'Réseaux Docker et connectivité',
+        rows: [
+          ['Liste', 'Réseaux visibles pour votre compte.'],
+          ['Création', 'Crée un réseau bridge (ou driver choisi).'],
+          ['Builtin', 'bridge / host / none ne se suppriment pas.'],
+        ],
+        tips: ['Attacher un conteneur à un réseau se fait aussi depuis la fiche conteneur.'],
+      },
+      stacks: {
+        title: 'Aide stacks Compose',
+        sub: 'Déploiement, planification et export',
+        rows: [
+          ['Démarrer / arrêter / redémarrer', 'Contrôle immédiat de toute la stack.'],
+          ['Pull + redéployer', 'Tire les images puis relance le Compose enregistré.'],
+          ['Planifications', 'Scheduler stack-only : start, stop ou restart sur cron.'],
+          ['Exporter', 'Archive compose + volumes exportables selon les limites.'],
+          ['Template', 'Enregistrer une stack comme template réutilisable.'],
+        ],
+        tips: ['Les stacks sont liées à un nœud ; la vue agrégée est surtout en lecture.'],
+      },
+      templates: {
+        title: 'Aide templates',
+        sub: 'Catalogue Compose réutilisable',
+        rows: [
+          ['Visibilité', 'Privé, partagé (user/équipe) ou toute l’infra.'],
+          ['Variables', 'Placeholders [[VAR]] + built-ins ([[user]], [[inc]], …).'],
+          ['Duplication', 'Crée une copie éditable puis revient à la liste à l’enregistrement.'],
+          ['Versions', 'Historique des snapshots avec restauration.'],
+          ['Déploiement', 'Remplit les variables et crée une stack sur le nœud choisi.'],
+        ],
+        tips: ['Ports hôte : 0 = Docker choisit, puis WharfMaster fige le port.'],
+      },
+      activity: {
+        title: 'Aide journaux',
+        sub: 'Audit des actions',
+        rows: [
+          ['Contenu', 'Historique des actions (création, partage, backup, …).'],
+          ['Filtrage', 'Les non-admins voient surtout leurs propres événements.'],
+        ],
+        tips: ['Utile pour diagnostiquer qui a déployé ou modifié une ressource.'],
+      },
+      settings: {
+        title: 'Aide paramètres',
+        sub: 'URLs, métriques, Trivy, backup',
+        rows: [
+          ['URL WharfMaster', 'Base utilisée pour enrôler les agents.'],
+          ['URL hôte des ports', 'Base des liens cliquables vers les ports publiés.'],
+          ['Métriques', 'Fenêtre des courbes + rétention SQLite.'],
+          ['Backup', 'Export ZIP / SQLite + analyse d’archive avant restauration.'],
+        ],
+        tips: ['Le backup contient secrets JWT et données — conservez-le hors serveur.', 'L’analyse ZIP ne restaure rien automatiquement.'],
+      },
+      'settings-auth': {
+        title: 'Aide authentification',
+        sub: 'Comptes locaux et LDAP / AD',
+        rows: [
+          ['Local', 'Comptes créés dans WharfMaster.'],
+          ['LDAP', 'Connexion via Active Directory / LDAP.'],
+          ['Équipes', 'Les groupes AD peuvent être mappés sur les équipes.'],
+        ],
+        tips: ['Les comptes locaux admin restent utilisables même avec LDAP activé.'],
+      },
+      'settings-tests': {
+        title: 'Aide tests / diagnostics',
+        sub: 'Contrôles de santé admin',
+        rows: [
+          ['Tests', 'Suite de smoke UI / API.'],
+          ['Diagnostics', 'Vérifie runtime, fichiers publics, Docker, Trivy…'],
+        ],
+        tips: ['Réservé aux administrateurs.'],
+      },
+      registries: {
+        title: 'Aide registres',
+        sub: 'Registres Docker privés / publics',
+        rows: [
+          ['Liste', 'Registres que vous possédez ou qui sont partagés.'],
+          ['Parcourir', 'Explore tags / dépôts via l’API registre.'],
+        ],
+        tips: ['Les mots de passe registre sont chiffrés côté serveur.'],
+      },
+      nodes: {
+        title: 'Aide nœuds',
+        sub: 'Infrastructure multi-nœuds',
+        rows: [
+          ['Local', 'Nœud Docker local de WharfMaster.'],
+          ['Agents', 'Nœuds distants enrôlés via token / pack agent.'],
+          ['ACL', 'Contrôle d’accès par utilisateur ou équipe.'],
+        ],
+        tips: ['Réservé aux administrateurs.'],
+      },
+      users: {
+        title: 'Aide utilisateurs',
+        sub: 'Comptes et clés API',
+        rows: [
+          ['Création', 'Ajoute un utilisateur local.'],
+          ['Mot de passe', 'Réinitialisation pour les comptes locaux.'],
+          ['Tokens', 'Clés API par utilisateur (profil).'],
+        ],
+        tips: ['Les comptes LDAP se gèrent surtout côté annuaire.'],
+      },
+      teams: {
+        title: 'Aide équipes',
+        sub: 'Groupes et partages',
+        rows: [
+          ['Équipes', 'Regroupent des utilisateurs pour ACL / partages.'],
+          ['Groupe AD', 'Optionnel : mapping LDAP.'],
+        ],
+        tips: ['Partager un template ou une stack à une équipe donne l’accès à tous ses membres.'],
+      },
+      profile: {
+        title: 'Aide profil',
+        sub: 'Compte et clés API personnelles',
+        rows: [
+          ['Mot de passe', 'Changez le vôtre (comptes locaux).'],
+          ['Clés API', 'Créez / révoquez des tokens personnels.'],
+        ],
+        tips: ['Les tokens donnent un accès API équivalent à votre session.'],
+      },
+      docs: {
+        title: 'Aide documentation',
+        sub: 'Guides intégrés',
+        rows: [
+          ['Docs', 'Documentation produit / API embarquée.'],
+        ],
+        tips: ['Pour l’aide contextuelle d’un écran, utilisez le bouton ? de chaque page.'],
+      },
+    };
+    return map[topic] || map.dashboard;
+  };
+
+  bag.openPageHelpModal = function openPageHelpModal(topic) {
+    const help = bag.pageHelpContent(topic || bag.pageHelpTopic());
+    bag.closeAppModal?.();
+    const host = bag.modalHost();
+    const rows = (help.rows || []).map(([k, v]) => `<tr><td>${bag.esc(k)}</td><td>${bag.esc(v)}</td></tr>`).join('');
+    const tips = (help.tips || []).map((t) => `<li>${bag.esc(t)}</li>`).join('');
+    host.innerHTML = `
+      <div class="modal-backdrop">
+        <div class="modal modal-form modal-form-wide" role="dialog" aria-modal="true">
+          <div class="modal-head">
+            <div>
+              <h3>${bag.esc(help.title)}</h3>
+              <div class="modal-sub">${bag.esc(help.sub || '')}</div>
+            </div>
+            <button type="button" class="icon-btn" data-close-modal title="Fermer" aria-label="Fermer">✕</button>
+          </div>
+          ${rows ? `<div class="table-wrap" style="margin-bottom:1rem">
+            <table class="data">
+              <thead><tr><th>Élément</th><th>Explication</th></tr></thead>
+              <tbody>${rows}</tbody>
+            </table>
+          </div>` : ''}
+          ${tips ? `<div class="section-title">Bon à savoir</div><ul style="margin:0 0 12px;padding-left:1.2em">${tips}</ul>` : ''}
+          <div class="actions-bar">
+            <button type="button" class="btn" data-close-modal>Fermer</button>
+          </div>
+        </div>
+      </div>`;
+    bag.bindAppModalChrome();
+  };
+
+  bag.bindPageHelp = function bindPageHelp() {
+    document.querySelectorAll('#page-help, [data-page-help]').forEach((btn) => {
+      if (btn.dataset.helpBound === '1') return;
+      btn.dataset.helpBound = '1';
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const topic = btn.dataset.pageHelp || bag.pageHelpTopic();
+        if (topic === 'template-vars' && typeof bag.openTemplateVariablesHelpModal === 'function') {
+          bag.openTemplateVariablesHelpModal();
+          return;
+        }
+        if (topic === 'backup' && typeof bag.openBackupHelpModal === 'function') {
+          bag.openBackupHelpModal();
+          return;
+        }
+        bag.openPageHelpModal(topic);
+      });
+    });
+  };
 
   bag.isSettingsSection = function isSettingsSection(route) {
     const r = String(route ?? bag.state.route ?? '');
@@ -813,8 +1070,13 @@ export function install() {
       <div class="dash-hero-bg" role="presentation"></div>
       <div class="dash-hero-veil" aria-hidden="true"></div>
       <div class="dash-hero-body">
-        <h2 class="dash-hero-title">${heading}</h2>
-        <p class="dash-hero-sub">${bag.esc(sub)}</p>
+        <div class="dash-hero-top">
+          <div>
+            <h2 class="dash-hero-title">${heading}</h2>
+            <p class="dash-hero-sub">${bag.esc(sub)}</p>
+          </div>
+          ${bag.helpChipHtml('page-help', 'Aide tableau de bord')}
+        </div>
       </div>
     </section>`;
   }
@@ -997,8 +1259,10 @@ export function install() {
 
   bag.bindRefresh = function bindRefresh() {
     const btn = document.getElementById('refresh');
-    if (!btn) return;
-    bag.onBusyClick(btn, async () => { await bag.route(); }, { disableSiblings: false, minMs: 200 });
+    if (btn) {
+      bag.onBusyClick(btn, async () => { await bag.route(); }, { disableSiblings: false, minMs: 200 });
+    }
+    bag.bindPageHelp();
   }
 
   bag.modalHost = function modalHost() {

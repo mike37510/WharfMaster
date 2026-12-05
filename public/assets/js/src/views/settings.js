@@ -126,7 +126,7 @@ export function install() {
         <div class="actions-bar" style="gap:8px;flex-wrap:wrap">
           <button type="button" class="btn btn-primary" id="backup-full">Télécharger le backup complet</button>
           <button type="button" class="btn" id="backup-sqlite" title="Base seule">SQLite uniquement</button>
-          <button type="button" class="btn btn-sm" id="backup-help">Aide</button>
+          ${bag.helpChipHtml('backup-help', 'Aide backup / restore', 'backup')}
         </div>
         <div class="form-group" style="margin-top:14px">
           <label class="field-label">Analyser un backup avant restauration</label>
@@ -207,7 +207,7 @@ export function install() {
     const fullBtn = document.getElementById('backup-full');
     const sqliteBtn = document.getElementById('backup-sqlite');
     const inspectBtn = document.getElementById('backup-inspect');
-    document.getElementById('backup-help')?.addEventListener('click', () => bag.openBackupHelpModal());
+    bag.bindPageHelp?.();
     if (fullBtn) bag.onBusyClick(fullBtn, () => runBackup('zip'), { disableSiblings: false, minMs: 300 });
     if (sqliteBtn) bag.onBusyClick(sqliteBtn, () => runBackup('sqlite'), { disableSiblings: false, minMs: 300 });
     if (inspectBtn) bag.onBusyClick(inspectBtn, async () => {

@@ -289,7 +289,7 @@ labels:
       <pre class="compose-preview cm-s-wharf" id="tpl-compose-preview"></pre>
       <p class="muted" style="margin-top:10px;font-size:12.5px">
         Built-ins : <code>[[user]]</code> <code>[[randompassword]]</code> <code>[[inc]]</code> <code>[[uuid]]</code> <code>[[date]]</code> <code>[[timestamp]]</code>
-        <button type="button" class="btn btn-sm" id="tpl-vars-help-detail" style="margin-left:8px">Aide variables</button>
+        ${bag.helpChipHtml('tpl-vars-help-detail', 'Aide variables', 'template-vars')}
       </p>
       <div class="section-title">Historique des versions</div>
       <div class="panel" id="tpl-version-history">Chargement…</div>
@@ -335,7 +335,7 @@ labels:
         host.innerHTML = `<div class="error-box">${bag.esc(err.message || String(err))}</div>`;
       }
     })();
-    document.getElementById('tpl-vars-help-detail')?.addEventListener('click', () => bag.openTemplateVariablesHelpModal());
+    bag.bindPageHelp?.();
     bag.root.querySelectorAll('[data-del]').forEach((btn) => {
       bag.onBusyClick(btn, async (el) => {
         await bag.Api.deleteTemplate(el.dataset.del);
@@ -421,7 +421,7 @@ labels:
         <div class="code-editor code-editor-yaml">
           <div class="code-editor-bar">
             <span class="yaml-hint muted">YAML · placeholders <code>[[VAR]]</code> / built-ins</span>
-            <button type="button" class="btn btn-sm" id="tpl-vars-help">Aide variables</button>
+            ${bag.helpChipHtml('tpl-vars-help', 'Aide variables', 'template-vars')}
           </div>
           <textarea id="tpl-file">${bag.esc(existing?.ComposeYaml || defaultCompose)}</textarea>
         </div>
@@ -546,7 +546,7 @@ labels:
     };
 
     document.getElementById('add-tvar')?.addEventListener('click', () => addVarRow({}));
-    document.getElementById('tpl-vars-help')?.addEventListener('click', () => bag.openTemplateVariablesHelpModal());
+    bag.bindPageHelp?.();
     document.getElementById('preview-tpl')?.addEventListener('click', () => {
       const rendered = renderTemplatePreview(readCompose(), readVariables());
       bag.closeAppModal?.();

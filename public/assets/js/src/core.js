@@ -4,6 +4,21 @@ import { Api } from './api.js';
 export function installCore() {
   bag.Api = Api;
 
+  /** Admin global (role 1) : voit aussi les ressources hors WharfMaster. */
+  bag.isGlobalAdmin = function isGlobalAdmin() {
+    return Number(bag.state.user?.Role) === 1;
+  };
+
+  /**
+   * Ajoute scope=mine pour les non-admins.
+   * Les admins gardent la vue complète du nœud (conteneurs CLI inclus).
+   */
+  bag.dockerScoped = function dockerScoped(path) {
+    const p = String(path || '');
+    if (bag.isGlobalAdmin() || /[?&](?:wm_)?scope=/.test(p)) return p;
+    return p.includes('?') ? `${p}&scope=mine` : `${p}?scope=mine`;
+  };
+
   bag.root = document.getElementById('app');
   bag.THEME_KEY = 'dm_theme';
   bag.SIDEBAR_KEY = 'wm_sidebar_collapsed';
@@ -780,6 +795,7 @@ export function installCore() {
     bag.bindAlertUi();
     bag.ensureAlertPolling();
     bag.refreshAlerts();
+    bag.bindPageHelp?.();
   }
 
   bag.ensureAppVersion = async function ensureAppVersion() {

@@ -19,15 +19,17 @@ Guide d’utilisation de la console et de l’**API HTTP**. Version applicative 
 
 - conteneurs, images, volumes, réseaux ;
 - stacks Compose (nœud local **et** agents distants) ;
-- **templates Compose** (catalogue privé / partagé / public, variables `[[…]]`) ;
+- **templates Compose** (privé / partagé / toute l’infra, variables `[[…]]`, duplication, historique de versions, aperçu rendu) ;
 - registres (Docker Hub / Registry V2) ;
-- multi-utilisateurs (ownership SQLite + projets Compose) + **partages** de ressources ;
+- multi-utilisateurs (ownership SQLite `docker_resource_owners` + projets Compose) + **partages** de ressources ;
+- **aide contextuelle** (`?` sur chaque page) ;
 - **équipes**, **ACL par nœud**, **SSO AD/LDAP** ;
 - **scheduler** (start / stop / restart de stacks) ;
 - **scan CVE Trivy** (pastilles Images, cache 24 h, conservation du dernier résultat si Trivy KO) ;
 - **indicateurs de mise à jour** d’images (stacks & conteneurs) avec **mise à jour en un clic** ;
 - **métriques** CPU / RAM / disque·réseau (jauges + courbes) avec **navigation sur toute la rétention** ;
 - **topologie** réseau (détail conteneur / stack) avec volumes montés sur chaque carte ;
+- **backup** ZIP + **analyse guidée** d’archive avant restauration manuelle ;
 - suite **Tests** admin (`#settings/tests`) : smoke exhaustif (users, équipes, registres, Docker/stack sur tous les nœuds, schedules, CVE, backup) ;
 - API compatible **Portainer CE** + extensions WharfMaster.
 
@@ -71,24 +73,25 @@ DocumentRoot = **`public/`** uniquement (`src/`, `config/`, `var/`, `agent/` hor
 
 | Menu | Contenu |
 |------|---------|
-| Tableau de bord | Stats, ressources hôte (courbes navigables), activité, prune (admin) |
+| Tableau de bord | Stats **du user connecté**, ressources hôte (courbes navigables), activité, prune (admin) |
 | Stacks | Compose : déployer, start/stop/restart, conteneurs liés, topologie, schedules, MàJ images |
-| Templates | Catalogue Compose (privé / partagé / public), variables `[[…]]`, déploiement → stack |
-| Conteneurs | CRUD, logs, console, inspect, stats, topologie, pastille charge, MàJ image |
+| Conteneurs | CRUD, logs, console, inspect, stats, topologie, MàJ image ; admin = aussi hors WharfMaster |
 | Volumes | Named + binds, explorateur de fichiers |
 | Images | Liste, pull, build, pastilles CVE + usage |
 | Réseaux | Liste, création, schéma d’usage |
+| Templates | Catalogue Compose (privé / partagé / infra), versions, duplication, déploiement → stack |
 | Journaux | Audit applicatif |
 | Paramètres | Général, Auth LDAP, Registres, Nœuds, Users, Équipes, Tests |
 | Documentation | Ce guide |
 
+Sur chaque page : bouton discret **`?`** → aide contextuelle.  
 La version affichée dans la barre latérale est lue dynamiquement via `/api/status`.
 
 #### Paramètres
 
 | Sous-menu | Contenu |
 |-----------|---------|
-| Général | URL WharfMaster + hôte des ports, métriques, Trivy, backup ZIP (thème via le bouton header) |
+| Général | URL WharfMaster + hôte des ports, métriques, Trivy, backup ZIP + **analyse d’archive** (thème via le bouton header) |
 | Authentification | Active Directory / LDAP |
 | Registres | Hub / Registry V2 |
 | Nœuds | Agents : commande / pack ZIP, ping, ACL, pin TLS |
@@ -102,10 +105,18 @@ En haut à droite : nœud local, agent, ou **Tous les nœuds** (agrégat surtout
 
 ### Tableau de bord
 
-- Cartes stats (conteneurs / images / volumes / réseaux) + sparklines cliquables → modal métrique détaillée.
+- Cartes stats (conteneurs / images / volumes / réseaux) **limitées aux ressources du user** (`scope=mine`, y compris pour un admin) + sparklines cliquables → modal métrique détaillée.
+- Séries métriques stockées par scope user (`ep:{id}:u:{uid}` / `all:u:{uid}`).
 - **Ressources hôte** : jauges CPU / RAM / disque + courbes historiques.
 - Navigation temporelle commune (**← Préc.** / **Maintenant** / **Suiv. →**, chips de fenêtre) sur toute la **rétention** (défaut 90 j ; fenêtre glissante configurable, défaut 72 h / 2 j).
 - En fenêtre historique, le live n’écrase pas les courbes ; **Maintenant** revient au présent.
+
+### Conteneurs & isolation
+
+- Ownership des ressources Docker en base SQLite (`docker_resource_owners`) ; stacks via `created_by` + label Compose `com.docker.compose.project`.
+- **Utilisateur** : ne voit que ses conteneurs / partages / stacks.
+- **Administrateur** : sur la page Conteneurs, voit **aussi** les conteneurs démarrés hors WharfMaster (`docker run`, Compose CLI…).
+- Le dashboard admin reste volontairement **personnel** (pas le global du nœud).
 
 ### Stacks
 
@@ -198,7 +209,10 @@ Backup admin :
 
 ```bash
 curl -fsS -H "Authorization: Bearer $TOKEN" -o backup.zip https://SERVEUR/api/backup
-# Restauration : voir RESTORE.md dans l’archive (pas d’upload in-app)
+# Analyser une archive (multipart field "backup") sans restaurer :
+curl -fsS -H "Authorization: Bearer $TOKEN" -F "backup=@backup.zip" \
+  https://SERVEUR/api/backup/inspect
+# Restauration : suivre RESTORE.md (console Paramètres → analyse guidée, pas de restore one-click)
 ```
 
 ---
@@ -282,6 +296,7 @@ Le reverse-proxy (npmplus, nginx, Traefik…) doit transmettre `Upgrade` et `Con
 | DELETE | `/api/users/{id}/tokens/{tid}` | self/admin | Révoquer une clé |
 | GET/PUT | `/api/settings` | user / admin | PublicURL (WharfMaster), PortsHostURL (ports), métriques, LDAP, Trivy… |
 | GET | `/api/backup` | admin | ZIP (`?format=sqlite` = base seule) |
+| POST | `/api/backup/inspect` | admin | Analyse ZIP uploadé (`multipart` champ `backup`) → manifeste / erreurs / warnings / `RESTORE.md` |
 | GET | `/api/audit` | user | Journaux |
 | GET | `/api/system/host` | user | Ressources hôte |
 
@@ -375,21 +390,26 @@ curl -fsS -X POST \
 
 ## 11. API — templates Compose
 
-Catalogue de stacks Compose prêts à déployer (`#templates`). Titre, slug, description (≥ 20 car.) et auteur obligatoires.
+Catalogue de stacks Compose prêts à déployer (`#templates`, menu sous **Réseaux**). Titre, slug, description (≥ 20 car.) et auteur obligatoires.  
+Visibilité : **privé** (défaut), **partagé** (users / équipes), ou **toute l’infra** (`IsPublic`).
 
 | Méthode | Chemin | Description |
 |---------|--------|-------------|
 | GET | `/api/templates?filter=` | Liste visibles (`mine` / `public` / `shared` / vide) |
 | POST | `/api/templates` | Créer (`Title`, `Slug`, `Description`, `ComposeYaml`, `Variables`, `IsPublic`) |
 | GET | `/api/templates/{id}` | Détail + schéma variables |
-| PUT | `/api/templates/{id}` | Modifier (owner / admin) |
+| PUT | `/api/templates/{id}` | Modifier (owner / admin) — snapshot version automatique |
 | DELETE | `/api/templates/{id}` | Supprimer |
+| POST | `/api/templates/{id}/duplicate` | Dupliquer (copie privée, slug `-copy`) |
+| GET | `/api/templates/{id}/versions` | Historique des snapshots |
+| POST | `/api/templates/{id}/versions/{vid}/restore` | Restaurer une version (owner / admin) |
 | POST | `/api/templates/{id}/deploy?endpointId=` | Résoudre `[[…]]` + créer stack (`FromAppTemplate`) |
 | GET/POST | `/api/templates/{id}/shares` | Partages user / team |
 | DELETE | `/api/templates/{id}/shares/{sid}` | Retirer un partage |
 
 Built-ins : `[[user]]` / `[[username]]`, `[[userid]]`, `[[uuid]]`, `[[date]]`, `[[timestamp]]`, `[[randompassword]]` / `[[randompassword:N]]`, `[[inc]]` / `[[inc:ns]]`.
 
+UI éditeur : **Détecter depuis le YAML**, **aperçu rendu**, validation pédagogique (section `services:`, variables manquantes / inutilisées).  
 Ports : `0:80` (ou variable `HOST_PORT=0`) publie un port dynamique Docker ; après create/update stack ou déploiement template, WharfMaster **fige** le port réel dans le Compose + `.env` (`PinnedPorts` dans la réponse).
 
 Déploiement :

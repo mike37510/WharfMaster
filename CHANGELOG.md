@@ -2,6 +2,15 @@
 
 Toutes les dates sont en UTC+1.
 
+## Unreleased
+
+### Changé
+- Aide : boutons textuels remplacés par un `?` discret sur **toutes** les pages
+- Conteneurs : un **admin** voit aussi les conteneurs démarrés hors WharfMaster (CLI / Compose externe) ; les users restent en `scope=mine`
+
+### Docs
+- README + DOCUMENTATION alignés sur 2.6 (templates versions/duplication, backup inspect, scope multi-user, aide `?`)
+
 ## [2.6.0] — 2026-12-04
 
 ### Ajouté

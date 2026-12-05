@@ -499,6 +499,14 @@
   // public/assets/js/src/core.js
   function installCore() {
     bag.Api = Api;
+    bag.isGlobalAdmin = function isGlobalAdmin() {
+      return Number(bag.state.user?.Role) === 1;
+    };
+    bag.dockerScoped = function dockerScoped(path) {
+      const p = String(path || "");
+      if (bag.isGlobalAdmin() || /[?&](?:wm_)?scope=/.test(p)) return p;
+      return p.includes("?") ? `${p}&scope=mine` : `${p}?scope=mine`;
+    };
     bag.root = document.getElementById("app");
     bag.THEME_KEY = "dm_theme";
     bag.SIDEBAR_KEY = "wm_sidebar_collapsed";
@@ -1190,6 +1198,7 @@
       bag.bindAlertUi();
       bag.ensureAlertPolling();
       bag.refreshAlerts();
+      bag.bindPageHelp?.();
     };
     bag.ensureAppVersion = async function ensureAppVersion() {
       if (bag.state.appVersion) return bag.state.appVersion;
@@ -2220,11 +2229,263 @@
 
   // public/assets/js/src/ui/shell.js
   function install3() {
+    bag.helpChipHtml = function helpChipHtml(id = "page-help", title = "Aide", topic = "") {
+      const topicAttr = topic ? ` data-page-help="${bag.esc(topic)}"` : "";
+      return `<button type="button" class="help-chip" id="${bag.esc(id)}" title="${bag.esc(title)}" aria-label="${bag.esc(title)}"${topicAttr}>?</button>`;
+    };
     bag.pageHeader = function pageHeader(_title, withRefresh = true) {
-      if (!withRefresh) return "";
       return `<div class="page-header page-header-tools">
-      <button class="refresh" id="refresh" title="Actualiser">\u21BB</button>
+      ${withRefresh ? '<button class="refresh" id="refresh" title="Actualiser">\u21BB</button>' : ""}
+      ${bag.helpChipHtml()}
     </div>`;
+    };
+    bag.pageHelpTopic = function pageHelpTopic(route = bag.state.route) {
+      const r = String(route || "");
+      if (r === "dashboard" || r.startsWith("dashboard/")) return "dashboard";
+      if (r.startsWith("containers")) return "containers";
+      if (r.startsWith("images")) return "images";
+      if (r.startsWith("volumes")) return "volumes";
+      if (r.startsWith("networks")) return "networks";
+      if (r.startsWith("stacks")) return "stacks";
+      if (r.startsWith("templates")) return "templates";
+      if (r.startsWith("activity")) return "activity";
+      if (r.startsWith("registries")) return "registries";
+      if (r.startsWith("nodes")) return "nodes";
+      if (r.startsWith("users")) return "users";
+      if (r.startsWith("teams")) return "teams";
+      if (r === "settings/auth") return "settings-auth";
+      if (r.startsWith("settings/tests") || r.startsWith("settings/diagnostics")) return "settings-tests";
+      if (r.startsWith("settings")) return "settings";
+      if (r.startsWith("profile")) return "profile";
+      if (r.startsWith("docs")) return "docs";
+      return "dashboard";
+    };
+    bag.pageHelpContent = function pageHelpContent(topic) {
+      const map = {
+        dashboard: {
+          title: "Aide tableau de bord",
+          sub: "Compteurs, courbes et p\xE9rim\xE8tre affich\xE9",
+          rows: [
+            ["Compteurs", "Instantan\xE9 de vos ressources visibles (scope utilisateur)."],
+            ["Sparklines", "Historique r\xE9cent de ces compteurs pour votre compte."],
+            ["Ressources h\xF4te", "CPU / RAM / disque estim\xE9s depuis l\u2019\xE9chantillonnage dashboard."],
+            ["Tous les n\u0153uds", "Agr\xE9gat multi-n\u0153ud, toujours limit\xE9 \xE0 vos ressources."]
+          ],
+          tips: ["Le s\xE9lecteur de n\u0153ud en haut change le p\xE9rim\xE8tre.", "Cliquez une sparkline pour ouvrir la courbe d\xE9taill\xE9e."]
+        },
+        containers: {
+          title: "Aide conteneurs",
+          sub: "Liste, actions et partage",
+          rows: [
+            ["Liste", "Conteneurs visibles pour votre compte sur le n\u0153ud s\xE9lectionn\xE9."],
+            ["Admin", "Un administrateur voit aussi les conteneurs d\xE9marr\xE9s hors WharfMaster (CLI, etc.)."],
+            ["Actions", "D\xE9marrer, arr\xEAter, red\xE9marrer, logs, console, inspect, supprimer."],
+            ["Partage", "Donnez l\u2019acc\xE8s \xE0 un autre utilisateur ou une \xE9quipe."],
+            ["Cr\xE9ation", "Wizard de cr\xE9ation avec image, ports, volumes, r\xE9seaux."]
+          ],
+          tips: ["En vue \xAB Tous les n\u0153uds \xBB, certaines actions n\xE9cessitent de choisir un n\u0153ud.", "Les utilisateurs standards ne voient que leurs conteneurs / partages."]
+        },
+        images: {
+          title: "Aide images",
+          sub: "Catalogue, pull, build et CVE",
+          rows: [
+            ["Liste", "Images li\xE9es \xE0 vos conteneurs / scope utilisateur."],
+            ["Pull", "T\xE9l\xE9charge une image depuis un registre configur\xE9."],
+            ["Build", "Construit une image depuis un Dockerfile enregistr\xE9."],
+            ["CVE", "Scan Trivy si activ\xE9 dans Param\xE8tres."]
+          ],
+          tips: ["Les badges de mise \xE0 jour utilisent un cache 24 h."]
+        },
+        volumes: {
+          title: "Aide volumes",
+          sub: "Volumes Docker et exploration",
+          rows: [
+            ["Liste", "Volumes visibles pour votre compte."],
+            ["Explorer", "Parcourir / \xE9diter les fichiers d\u2019un volume nomm\xE9."],
+            ["Bind", "Les chemins bind peuvent aussi appara\xEEtre selon la config."]
+          ],
+          tips: ["Supprimer un volume utilis\xE9 par un conteneur \xE9chouera tant qu\u2019il est mont\xE9."]
+        },
+        networks: {
+          title: "Aide r\xE9seaux",
+          sub: "R\xE9seaux Docker et connectivit\xE9",
+          rows: [
+            ["Liste", "R\xE9seaux visibles pour votre compte."],
+            ["Cr\xE9ation", "Cr\xE9e un r\xE9seau bridge (ou driver choisi)."],
+            ["Builtin", "bridge / host / none ne se suppriment pas."]
+          ],
+          tips: ["Attacher un conteneur \xE0 un r\xE9seau se fait aussi depuis la fiche conteneur."]
+        },
+        stacks: {
+          title: "Aide stacks Compose",
+          sub: "D\xE9ploiement, planification et export",
+          rows: [
+            ["D\xE9marrer / arr\xEAter / red\xE9marrer", "Contr\xF4le imm\xE9diat de toute la stack."],
+            ["Pull + red\xE9ployer", "Tire les images puis relance le Compose enregistr\xE9."],
+            ["Planifications", "Scheduler stack-only : start, stop ou restart sur cron."],
+            ["Exporter", "Archive compose + volumes exportables selon les limites."],
+            ["Template", "Enregistrer une stack comme template r\xE9utilisable."]
+          ],
+          tips: ["Les stacks sont li\xE9es \xE0 un n\u0153ud ; la vue agr\xE9g\xE9e est surtout en lecture."]
+        },
+        templates: {
+          title: "Aide templates",
+          sub: "Catalogue Compose r\xE9utilisable",
+          rows: [
+            ["Visibilit\xE9", "Priv\xE9, partag\xE9 (user/\xE9quipe) ou toute l\u2019infra."],
+            ["Variables", "Placeholders [[VAR]] + built-ins ([[user]], [[inc]], \u2026)."],
+            ["Duplication", "Cr\xE9e une copie \xE9ditable puis revient \xE0 la liste \xE0 l\u2019enregistrement."],
+            ["Versions", "Historique des snapshots avec restauration."],
+            ["D\xE9ploiement", "Remplit les variables et cr\xE9e une stack sur le n\u0153ud choisi."]
+          ],
+          tips: ["Ports h\xF4te : 0 = Docker choisit, puis WharfMaster fige le port."]
+        },
+        activity: {
+          title: "Aide journaux",
+          sub: "Audit des actions",
+          rows: [
+            ["Contenu", "Historique des actions (cr\xE9ation, partage, backup, \u2026)."],
+            ["Filtrage", "Les non-admins voient surtout leurs propres \xE9v\xE9nements."]
+          ],
+          tips: ["Utile pour diagnostiquer qui a d\xE9ploy\xE9 ou modifi\xE9 une ressource."]
+        },
+        settings: {
+          title: "Aide param\xE8tres",
+          sub: "URLs, m\xE9triques, Trivy, backup",
+          rows: [
+            ["URL WharfMaster", "Base utilis\xE9e pour enr\xF4ler les agents."],
+            ["URL h\xF4te des ports", "Base des liens cliquables vers les ports publi\xE9s."],
+            ["M\xE9triques", "Fen\xEAtre des courbes + r\xE9tention SQLite."],
+            ["Backup", "Export ZIP / SQLite + analyse d\u2019archive avant restauration."]
+          ],
+          tips: ["Le backup contient secrets JWT et donn\xE9es \u2014 conservez-le hors serveur.", "L\u2019analyse ZIP ne restaure rien automatiquement."]
+        },
+        "settings-auth": {
+          title: "Aide authentification",
+          sub: "Comptes locaux et LDAP / AD",
+          rows: [
+            ["Local", "Comptes cr\xE9\xE9s dans WharfMaster."],
+            ["LDAP", "Connexion via Active Directory / LDAP."],
+            ["\xC9quipes", "Les groupes AD peuvent \xEAtre mapp\xE9s sur les \xE9quipes."]
+          ],
+          tips: ["Les comptes locaux admin restent utilisables m\xEAme avec LDAP activ\xE9."]
+        },
+        "settings-tests": {
+          title: "Aide tests / diagnostics",
+          sub: "Contr\xF4les de sant\xE9 admin",
+          rows: [
+            ["Tests", "Suite de smoke UI / API."],
+            ["Diagnostics", "V\xE9rifie runtime, fichiers publics, Docker, Trivy\u2026"]
+          ],
+          tips: ["R\xE9serv\xE9 aux administrateurs."]
+        },
+        registries: {
+          title: "Aide registres",
+          sub: "Registres Docker priv\xE9s / publics",
+          rows: [
+            ["Liste", "Registres que vous poss\xE9dez ou qui sont partag\xE9s."],
+            ["Parcourir", "Explore tags / d\xE9p\xF4ts via l\u2019API registre."]
+          ],
+          tips: ["Les mots de passe registre sont chiffr\xE9s c\xF4t\xE9 serveur."]
+        },
+        nodes: {
+          title: "Aide n\u0153uds",
+          sub: "Infrastructure multi-n\u0153uds",
+          rows: [
+            ["Local", "N\u0153ud Docker local de WharfMaster."],
+            ["Agents", "N\u0153uds distants enr\xF4l\xE9s via token / pack agent."],
+            ["ACL", "Contr\xF4le d\u2019acc\xE8s par utilisateur ou \xE9quipe."]
+          ],
+          tips: ["R\xE9serv\xE9 aux administrateurs."]
+        },
+        users: {
+          title: "Aide utilisateurs",
+          sub: "Comptes et cl\xE9s API",
+          rows: [
+            ["Cr\xE9ation", "Ajoute un utilisateur local."],
+            ["Mot de passe", "R\xE9initialisation pour les comptes locaux."],
+            ["Tokens", "Cl\xE9s API par utilisateur (profil)."]
+          ],
+          tips: ["Les comptes LDAP se g\xE8rent surtout c\xF4t\xE9 annuaire."]
+        },
+        teams: {
+          title: "Aide \xE9quipes",
+          sub: "Groupes et partages",
+          rows: [
+            ["\xC9quipes", "Regroupent des utilisateurs pour ACL / partages."],
+            ["Groupe AD", "Optionnel : mapping LDAP."]
+          ],
+          tips: ["Partager un template ou une stack \xE0 une \xE9quipe donne l\u2019acc\xE8s \xE0 tous ses membres."]
+        },
+        profile: {
+          title: "Aide profil",
+          sub: "Compte et cl\xE9s API personnelles",
+          rows: [
+            ["Mot de passe", "Changez le v\xF4tre (comptes locaux)."],
+            ["Cl\xE9s API", "Cr\xE9ez / r\xE9voquez des tokens personnels."]
+          ],
+          tips: ["Les tokens donnent un acc\xE8s API \xE9quivalent \xE0 votre session."]
+        },
+        docs: {
+          title: "Aide documentation",
+          sub: "Guides int\xE9gr\xE9s",
+          rows: [
+            ["Docs", "Documentation produit / API embarqu\xE9e."]
+          ],
+          tips: ["Pour l\u2019aide contextuelle d\u2019un \xE9cran, utilisez le bouton ? de chaque page."]
+        }
+      };
+      return map[topic] || map.dashboard;
+    };
+    bag.openPageHelpModal = function openPageHelpModal(topic) {
+      const help = bag.pageHelpContent(topic || bag.pageHelpTopic());
+      bag.closeAppModal?.();
+      const host = bag.modalHost();
+      const rows = (help.rows || []).map(([k, v]) => `<tr><td>${bag.esc(k)}</td><td>${bag.esc(v)}</td></tr>`).join("");
+      const tips = (help.tips || []).map((t) => `<li>${bag.esc(t)}</li>`).join("");
+      host.innerHTML = `
+      <div class="modal-backdrop">
+        <div class="modal modal-form modal-form-wide" role="dialog" aria-modal="true">
+          <div class="modal-head">
+            <div>
+              <h3>${bag.esc(help.title)}</h3>
+              <div class="modal-sub">${bag.esc(help.sub || "")}</div>
+            </div>
+            <button type="button" class="icon-btn" data-close-modal title="Fermer" aria-label="Fermer">\u2715</button>
+          </div>
+          ${rows ? `<div class="table-wrap" style="margin-bottom:1rem">
+            <table class="data">
+              <thead><tr><th>\xC9l\xE9ment</th><th>Explication</th></tr></thead>
+              <tbody>${rows}</tbody>
+            </table>
+          </div>` : ""}
+          ${tips ? `<div class="section-title">Bon \xE0 savoir</div><ul style="margin:0 0 12px;padding-left:1.2em">${tips}</ul>` : ""}
+          <div class="actions-bar">
+            <button type="button" class="btn" data-close-modal>Fermer</button>
+          </div>
+        </div>
+      </div>`;
+      bag.bindAppModalChrome();
+    };
+    bag.bindPageHelp = function bindPageHelp() {
+      document.querySelectorAll("#page-help, [data-page-help]").forEach((btn) => {
+        if (btn.dataset.helpBound === "1") return;
+        btn.dataset.helpBound = "1";
+        btn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const topic = btn.dataset.pageHelp || bag.pageHelpTopic();
+          if (topic === "template-vars" && typeof bag.openTemplateVariablesHelpModal === "function") {
+            bag.openTemplateVariablesHelpModal();
+            return;
+          }
+          if (topic === "backup" && typeof bag.openBackupHelpModal === "function") {
+            bag.openBackupHelpModal();
+            return;
+          }
+          bag.openPageHelpModal(topic);
+        });
+      });
     };
     bag.isSettingsSection = function isSettingsSection(route) {
       const r = String(route ?? bag.state.route ?? "");
@@ -2944,8 +3205,13 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
       <div class="dash-hero-bg" role="presentation"></div>
       <div class="dash-hero-veil" aria-hidden="true"></div>
       <div class="dash-hero-body">
-        <h2 class="dash-hero-title">${heading}</h2>
-        <p class="dash-hero-sub">${bag.esc(sub)}</p>
+        <div class="dash-hero-top">
+          <div>
+            <h2 class="dash-hero-title">${heading}</h2>
+            <p class="dash-hero-sub">${bag.esc(sub)}</p>
+          </div>
+          ${bag.helpChipHtml("page-help", "Aide tableau de bord")}
+        </div>
       </div>
     </section>`;
     };
@@ -3086,10 +3352,12 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
     };
     bag.bindRefresh = function bindRefresh() {
       const btn = document.getElementById("refresh");
-      if (!btn) return;
-      bag.onBusyClick(btn, async () => {
-        await bag.route();
-      }, { disableSiblings: false, minMs: 200 });
+      if (btn) {
+        bag.onBusyClick(btn, async () => {
+          await bag.route();
+        }, { disableSiblings: false, minMs: 200 });
+      }
+      bag.bindPageHelp();
     };
     bag.modalHost = function modalHost() {
       let el = document.getElementById("app-modal");
@@ -4650,7 +4918,7 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
       document.getElementById("c-vol-add")?.addEventListener("click", () => addVolumeRow());
       (async () => {
         try {
-          const data = await bag.Api.docker("/volumes?scope=mine");
+          const data = await bag.Api.docker(bag.dockerScoped("/volumes"));
           volumeNames = (data?.Volumes || []).map((v) => v.Name).filter(Boolean).sort((a, b) => a.localeCompare(b));
           volListEl?.querySelectorAll(".vol-name").forEach((sel) => {
             const cur = sel.value;
@@ -5230,8 +5498,8 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
       let failMsg = "";
       if (all) {
         const [agg, aggImg] = await Promise.all([
-          bag.dockerAll("/containers/json?all=true&scope=mine"),
-          bag.dockerAll("/images/json?scope=mine").catch(() => ({ items: [] }))
+          bag.dockerAll(bag.dockerScoped("/containers/json?all=true")),
+          bag.dockerAll(bag.dockerScoped("/images/json")).catch(() => ({ items: [] }))
         ]);
         list = agg.items;
         images = aggImg.items || [];
@@ -5240,8 +5508,8 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
         failMsg = (agg.failedNames || []).length ? ` N\u0153uds sans r\xE9ponse : ${(agg.failedNames || []).join(", ")}.` : "";
       } else {
         const [ctrs, imgs] = await Promise.all([
-          bag.Api.docker("/containers/json?all=true&scope=mine"),
-          bag.Api.docker("/images/json?scope=mine").catch(() => [])
+          bag.Api.docker(bag.dockerScoped("/containers/json?all=true")),
+          bag.Api.docker(bag.dockerScoped("/images/json")).catch(() => [])
         ]);
         list = ctrs || [];
         images = imgs || [];
@@ -5563,8 +5831,8 @@ ${tip}`;
         if (!mount || typeof bag.renderTopologySectionHtml !== "function") return;
         try {
           const [netsData, ctrs] = await Promise.all([
-            bag.Api.docker("/networks?scope=mine"),
-            bag.Api.docker("/containers/json?all=true&scope=mine")
+            bag.Api.docker(bag.dockerScoped("/networks")),
+            bag.Api.docker(bag.dockerScoped("/containers/json?all=true"))
           ]);
           const networks = Array.isArray(netsData?.Networks) ? netsData.Networks : Array.isArray(netsData) ? netsData : [];
           let containers = Array.isArray(ctrs) ? ctrs : [];
@@ -7973,41 +8241,6 @@ ${tip}`;
 
   // public/assets/js/src/views/stacks.js
   function install10() {
-    bag.openStacksHelpModal = function openStacksHelpModal() {
-      bag.closeAppModal?.();
-      const host = bag.modalHost();
-      host.innerHTML = `
-      <div class="modal-backdrop">
-        <div class="modal modal-form modal-form-wide" role="dialog" aria-modal="true">
-          <div class="modal-head">
-            <div>
-              <h3>Aide stacks Compose</h3>
-              <div class="modal-sub">D\xE9ploiement, partage, planification et mise \xE0 jour</div>
-            </div>
-            <button type="button" class="icon-btn" data-close-modal title="Fermer" aria-label="Fermer">\u2715</button>
-          </div>
-          <div class="table-wrap" style="margin-bottom:1rem">
-            <table class="data">
-              <thead><tr><th>Action</th><th>Explication</th></tr></thead>
-              <tbody>
-                <tr><td>D\xE9marrer / arr\xEAter / red\xE9marrer</td><td>Contr\xF4le imm\xE9diat de la stack enti\xE8re.</td></tr>
-                <tr><td>Pull + red\xE9ployer</td><td>Tire les images puis relance la stack avec le Compose enregistr\xE9.</td></tr>
-                <tr><td>Planifications</td><td>Scheduler stack-only : start, stop ou restart sur cron.</td></tr>
-                <tr><td>Exporter</td><td>Archive compose + volumes exportables selon les limites pr\xE9vues.</td></tr>
-                <tr><td>Enregistrer comme template</td><td>Transforme une stack existante en template r\xE9utilisable.</td></tr>
-              </tbody>
-            </table>
-          </div>
-          <p class="muted" style="margin:0 0 12px">
-            Les stacks restent li\xE9es \xE0 un n\u0153ud, mais l\u2019interface sait agr\xE9ger la lecture sur plusieurs n\u0153uds.
-          </p>
-          <div class="actions-bar">
-            <button type="button" class="btn" data-close-modal>Fermer</button>
-          </div>
-        </div>
-      </div>`;
-      bag.bindAppModalChrome();
-    };
     bag.viewStacks = async function viewStacks() {
       const all = bag.isAllNodes();
       if (bag.state.route === "stacks/new") {
@@ -8078,7 +8311,6 @@ ${tip}`;
         ${all ? "" : `<a class="btn btn-info btn-create" href="#stacks/new" title="Cr\xE9er une stack">
           <span class="btn-ico">${bag.ico("plus")}</span><span>Cr\xE9er une stack</span>
         </a>`}
-        <button type="button" class="btn btn-sm" id="stacks-help">Aide</button>
         ${bag.bulkDeleteBtnHtml()}
         <div class="spacer"></div>
         <span class="muted" style="font-size:12px">\u25CF vert = \xE0 jour \xB7 \u25CF orange = mise \xE0 jour dispo \xB7 cache 24 h</span>
@@ -8099,7 +8331,6 @@ ${tip}`;
         <tbody>${rows || `<tr><td colspan="${colSpan}" class="empty">${all ? "Aucune stack sur aucun n\u0153ud." : `Aucune stack sur ce n\u0153ud (${bag.esc(bag.endpointLabel(bag.state.endpointId))}). Les stacks Compose sont souvent sur \xAB local \xBB \u2014 changez le s\xE9lecteur de n\u0153ud en haut, ou choisissez \xAB Tous les n\u0153uds \xBB.`}</td></tr>`}</tbody>
       </table></div>`, { subtitle: all ? "Vue agr\xE9g\xE9e" : "Projets Compose" });
       bag.bindRefresh();
-      document.getElementById("stacks-help")?.addEventListener("click", () => bag.openStacksHelpModal());
       bag.bindShareButtons();
       bag.bindMoreActions();
       bag.bindPagedSearch("stacks");
@@ -9650,7 +9881,7 @@ labels:
       <pre class="compose-preview cm-s-wharf" id="tpl-compose-preview"></pre>
       <p class="muted" style="margin-top:10px;font-size:12.5px">
         Built-ins : <code>[[user]]</code> <code>[[randompassword]]</code> <code>[[inc]]</code> <code>[[uuid]]</code> <code>[[date]]</code> <code>[[timestamp]]</code>
-        <button type="button" class="btn btn-sm" id="tpl-vars-help-detail" style="margin-left:8px">Aide variables</button>
+        ${bag.helpChipHtml("tpl-vars-help-detail", "Aide variables", "template-vars")}
       </p>
       <div class="section-title">Historique des versions</div>
       <div class="panel" id="tpl-version-history">Chargement\u2026</div>
@@ -9695,7 +9926,7 @@ labels:
           host.innerHTML = `<div class="error-box">${bag.esc(err.message || String(err))}</div>`;
         }
       })();
-      document.getElementById("tpl-vars-help-detail")?.addEventListener("click", () => bag.openTemplateVariablesHelpModal());
+      bag.bindPageHelp?.();
       bag.root.querySelectorAll("[data-del]").forEach((btn) => {
         bag.onBusyClick(btn, async (el) => {
           await bag.Api.deleteTemplate(el.dataset.del);
@@ -9777,7 +10008,7 @@ labels:
         <div class="code-editor code-editor-yaml">
           <div class="code-editor-bar">
             <span class="yaml-hint muted">YAML \xB7 placeholders <code>[[VAR]]</code> / built-ins</span>
-            <button type="button" class="btn btn-sm" id="tpl-vars-help">Aide variables</button>
+            ${bag.helpChipHtml("tpl-vars-help", "Aide variables", "template-vars")}
           </div>
           <textarea id="tpl-file">${bag.esc(existing?.ComposeYaml || defaultCompose)}</textarea>
         </div>
@@ -9890,7 +10121,7 @@ labels:
         ).join("") : '<div class="info-box">Validation rapide OK: YAML coh\xE9rent avec les variables d\xE9clar\xE9es.</div>';
       };
       document.getElementById("add-tvar")?.addEventListener("click", () => addVarRow({}));
-      document.getElementById("tpl-vars-help")?.addEventListener("click", () => bag.openTemplateVariablesHelpModal());
+      bag.bindPageHelp?.();
       document.getElementById("preview-tpl")?.addEventListener("click", () => {
         const rendered = renderTemplatePreview(readCompose(), readVariables());
         bag.closeAppModal?.();
@@ -11096,7 +11327,7 @@ labels:
         <div class="actions-bar" style="gap:8px;flex-wrap:wrap">
           <button type="button" class="btn btn-primary" id="backup-full">T\xE9l\xE9charger le backup complet</button>
           <button type="button" class="btn" id="backup-sqlite" title="Base seule">SQLite uniquement</button>
-          <button type="button" class="btn btn-sm" id="backup-help">Aide</button>
+          ${bag.helpChipHtml("backup-help", "Aide backup / restore", "backup")}
         </div>
         <div class="form-group" style="margin-top:14px">
           <label class="field-label">Analyser un backup avant restauration</label>
@@ -11176,7 +11407,7 @@ labels:
       const fullBtn = document.getElementById("backup-full");
       const sqliteBtn = document.getElementById("backup-sqlite");
       const inspectBtn = document.getElementById("backup-inspect");
-      document.getElementById("backup-help")?.addEventListener("click", () => bag.openBackupHelpModal());
+      bag.bindPageHelp?.();
       if (fullBtn) bag.onBusyClick(fullBtn, () => runBackup("zip"), { disableSiblings: false, minMs: 300 });
       if (sqliteBtn) bag.onBusyClick(sqliteBtn, () => runBackup("sqlite"), { disableSiblings: false, minMs: 300 });
       if (inspectBtn) bag.onBusyClick(inspectBtn, async () => {

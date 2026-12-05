@@ -74,22 +74,35 @@ npm install && npm run build   # régénère public/assets/js/app.js
 
 ## Fonctionnalités
 
-- **Tableau de bord** — stats, conteneurs, ressources hôte (CPU / RAM / disque) avec **navigation sur la rétention**, activité ; vue **Tous les nœuds** agrégée
-- **Conteneurs** — CRUD, logs / console / inspect, charge CPU·RAM (icônes), métriques historiques navigables, topologie réseau+volumes, actions grisées selon l’état, MàJ image en un clic
+- **Aide contextuelle** — bouton discret `?` sur chaque page (modales courtes : scope, stacks, templates, backup…)
+- **Tableau de bord** — stats **scopées au user connecté** (`scope=mine`), ressources hôte (CPU / RAM / disque) avec **navigation sur la rétention**, activité ; vue **Tous les nœuds** agrégée (toujours bornée à vos ressources)
+- **Conteneurs** — CRUD, logs / console / inspect, charge CPU·RAM, métriques historiques, topologie, MàJ image ; users = leurs ressources ; **admin = aussi les conteneurs démarrés hors WharfMaster** (CLI, etc.)
 - **Images** — Hub / local, pull, build, **pastilles CVE** auto (Trivy, cache 24 h, conservation si scan KO)
 - **Volumes** — named + binds (sync Compose + découverte admin), explorateur de fichiers
-- **Templates Compose** — catalogue privé / partagé / public, variables `[[user]]` `[[randompassword]]` `[[inc]]` + champs à remplir, déploiement vers stack, enregistrement depuis une stack
 - **Réseaux & stacks Compose** — YAML + `.env`, conteneurs liés + topologie, schedules, pastille MàJ **cliquable** (pull + redeploy), multi-nœud
+- **Templates Compose** — catalogue sous **Réseaux** dans le menu ; visibilité **privé / partagé / toute l’infra** ; variables `[[user]]` `[[randompassword]]` `[[inc]]`… ; **duplication**, **historique de versions** + restauration, **aperçu rendu**, validation YAML pédagogique ; déploiement → stack ; ports `0` figés après deploy
 - **Profil** — avatar → compte, mot de passe, **clés API** personnelles (droits = ceux de l’utilisateur)
-- **Partages** — stack / conteneur / volume / réseau entre utilisateurs (cascade stack → Compose)
+- **Partages** — stack / conteneur / volume / réseau / template entre utilisateurs ou équipes
+- **Isolation multi-user** — ownership en **SQLite** (`docker_resource_owners`) + stacks via `created_by` / label Compose (plus de labels `dockermanager.owner*`)
 - **Registres** — Hub / Registry V2, parcours dépôts & tags, pull
-- **Utilisateurs / équipes / ACL nœud** — isolation labels, droits lecture·opération·admin, mapping AD
+- **Utilisateurs / équipes / ACL nœud** — droits lecture·opération·admin, mapping AD
 - **SSO Active Directory / LDAP** — Paramètres → Authentification
 - **Scheduler** — start / stop / restart de stacks + sidecar Compose
 - **Diagnostics** — santé + tests API Docker (Paramètres)
 - **Nœuds** — agents HTTPS, commande ou pack ZIP, TLS pin, ping
-- **Backup** — ZIP admin (`GET /api/backup`) ; restore manuel
-- **API** — JWT ou `X-API-Key` ; compatible **Portainer CE** + extensions (`/api/acls`, `/api/shares`, `/api/schedules`, `/api/metrics/*`, updates images, Trivy)
+- **Backup** — ZIP / SQLite admin + **analyse guidée** d’une archive (`POST /api/backup/inspect`) avant restauration manuelle (`RESTORE.md`)
+- **API** — JWT ou `X-API-Key` ; compatible **Portainer CE** + extensions (`/api/templates`, `/api/acls`, `/api/shares`, `/api/schedules`, `/api/metrics/*`, updates images, Trivy)
+
+### Templates & backup (2.6)
+
+1. Menu **Templates** (sous Réseaux) → créer / déployer / partager / **dupliquer**.
+2. Fiche template → **historique des versions** + restauration ; éditeur → **aperçu rendu** + détection des variables YAML.
+3. Paramètres (admin) → **Sauvegarde / reprise** : télécharger le ZIP, puis **analyser une archive** (manifeste, warnings, checklist) sans restore one-click.
+
+### Scope multi-user (2.6)
+
+- Dashboard / métriques perso : toujours **vos** ressources (même connecté en admin).
+- Listes Conteneurs (et vues filtrées) : **user** = ownership + partages ; **admin** = vue nœud complète (y compris hors WharfMaster).
 
 ### Profil & clés API (2.3)
 
@@ -202,7 +215,7 @@ Ouvrir **http://localhost:9000/app** (ou `WHARFMASTER_PORT`) → créer le compt
 | [`docker/docker-entrypoint.sh`](docker/docker-entrypoint.sh) | Prépare `var/` + droits socket |
 
 **Où sont les données ?** volume Docker nommé `wharfmaster-data` → SQLite, stacks Compose, Dockerfiles, secret JWT.  
-**Backup :** Paramètres (admin) → *Télécharger le backup complet*, ou `GET /api/backup`.
+**Backup :** Paramètres (admin) → *Télécharger le backup complet* / *Analyser une archive*, ou `GET /api/backup` + `POST /api/backup/inspect`.
 
 ```bash
 docker compose logs -f          # logs

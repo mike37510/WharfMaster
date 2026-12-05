@@ -1,42 +1,6 @@
 import { bag } from '../bag.js';
 
 export function install() {
-  bag.openStacksHelpModal = function openStacksHelpModal() {
-    bag.closeAppModal?.();
-    const host = bag.modalHost();
-    host.innerHTML = `
-      <div class="modal-backdrop">
-        <div class="modal modal-form modal-form-wide" role="dialog" aria-modal="true">
-          <div class="modal-head">
-            <div>
-              <h3>Aide stacks Compose</h3>
-              <div class="modal-sub">Déploiement, partage, planification et mise à jour</div>
-            </div>
-            <button type="button" class="icon-btn" data-close-modal title="Fermer" aria-label="Fermer">✕</button>
-          </div>
-          <div class="table-wrap" style="margin-bottom:1rem">
-            <table class="data">
-              <thead><tr><th>Action</th><th>Explication</th></tr></thead>
-              <tbody>
-                <tr><td>Démarrer / arrêter / redémarrer</td><td>Contrôle immédiat de la stack entière.</td></tr>
-                <tr><td>Pull + redéployer</td><td>Tire les images puis relance la stack avec le Compose enregistré.</td></tr>
-                <tr><td>Planifications</td><td>Scheduler stack-only : start, stop ou restart sur cron.</td></tr>
-                <tr><td>Exporter</td><td>Archive compose + volumes exportables selon les limites prévues.</td></tr>
-                <tr><td>Enregistrer comme template</td><td>Transforme une stack existante en template réutilisable.</td></tr>
-              </tbody>
-            </table>
-          </div>
-          <p class="muted" style="margin:0 0 12px">
-            Les stacks restent liées à un nœud, mais l’interface sait agréger la lecture sur plusieurs nœuds.
-          </p>
-          <div class="actions-bar">
-            <button type="button" class="btn" data-close-modal>Fermer</button>
-          </div>
-        </div>
-      </div>`;
-    bag.bindAppModalChrome();
-  };
-
   bag.viewStacks = async function viewStacks() {
     const all = bag.isAllNodes();
     if (bag.state.route === 'stacks/new') {
@@ -108,7 +72,6 @@ export function install() {
         ${all ? '' : `<a class="btn btn-info btn-create" href="#stacks/new" title="Créer une stack">
           <span class="btn-ico">${bag.ico('plus')}</span><span>Créer une stack</span>
         </a>`}
-        <button type="button" class="btn btn-sm" id="stacks-help">Aide</button>
         ${bag.bulkDeleteBtnHtml()}
         <div class="spacer"></div>
         <span class="muted" style="font-size:12px">● vert = à jour · ● orange = mise à jour dispo · cache 24 h</span>
@@ -132,7 +95,6 @@ export function install() {
         }</td></tr>`}</tbody>
       </table></div>`, { subtitle: all ? 'Vue agrégée' : 'Projets Compose' });
     bag.bindRefresh();
-    document.getElementById('stacks-help')?.addEventListener('click', () => bag.openStacksHelpModal());
     bag.bindShareButtons();
     bag.bindMoreActions();
     bag.bindPagedSearch('stacks');

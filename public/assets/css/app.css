@@ -1246,7 +1246,8 @@ a.notif-title:hover { color: var(--accent-hover); text-decoration: underline; }
   justify-content: flex-end;
   margin-bottom: 8px;
 }
-.page-header .refresh {
+.page-header .refresh,
+.help-chip {
   background: var(--bg-panel);
   border: 1px solid var(--border);
   color: var(--muted);
@@ -1255,8 +1256,41 @@ a.notif-title:hover { color: var(--accent-hover); text-decoration: underline; }
   width: 34px;
   height: 34px;
   border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  padding: 0;
+  flex: 0 0 auto;
 }
-.page-header .refresh:hover { color: var(--text); border-color: var(--accent-border); }
+.page-header .refresh:hover,
+.help-chip:hover { color: var(--text); border-color: var(--accent-border); }
+.help-chip {
+  font-weight: 700;
+  font-size: 13px;
+}
+.dash-hero-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.dash-hero-top .help-chip {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: rgba(255, 255, 255, 0.78);
+}
+.dash-hero-top .help-chip:hover {
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.4);
+}
+.code-editor-bar .help-chip,
+.toolbar .help-chip {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  font-size: 12px;
+}
 
 .toolbar {
   display: flex;
