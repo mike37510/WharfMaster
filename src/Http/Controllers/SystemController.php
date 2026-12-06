@@ -702,6 +702,115 @@ final class SystemController extends BaseController
         ]);
     }
 
+    /**
+     * Check GitHub for a newer WharfMaster release (cached ~6 h).
+     * GET /api/system/app-update
+     */
+    public function appUpdateCheck(): Response
+    {
+        $current = ltrim((string) ($this->config['version'] ?? ''), 'vV');
+        $repo = (string) (getenv('WHARFMASTER_GITHUB_REPO') ?: 'mike37510/WharfMaster');
+        $varDir = (string) ($this->config['var_dir'] ?? '');
+        $cacheDir = $varDir !== '' ? ($varDir . '/cache') : '';
+        $cacheFile = $cacheDir !== '' ? ($cacheDir . '/app_update.json') : '';
+        $ttl = 6 * 3600;
+
+        $latest = '';
+        $releaseUrl = 'https://github.com/' . $repo . '/releases';
+        $releaseName = '';
+        $checkedAt = time();
+        $fromCache = false;
+        $error = '';
+
+        if ($cacheFile !== '' && is_file($cacheFile) && is_readable($cacheFile)) {
+            $raw = (string) file_get_contents($cacheFile);
+            $cached = json_decode($raw, true);
+            if (is_array($cached) && isset($cached['checkedAt'], $cached['latest'])) {
+                $age = time() - (int) $cached['checkedAt'];
+                if ($age >= 0 && $age < $ttl && (string) $cached['latest'] !== '') {
+                    $latest = ltrim((string) $cached['latest'], 'vV');
+                    $releaseUrl = (string) ($cached['releaseUrl'] ?? $releaseUrl);
+                    $releaseName = (string) ($cached['releaseName'] ?? '');
+                    $checkedAt = (int) $cached['checkedAt'];
+                    $fromCache = true;
+                }
+            }
+        }
+
+        if (!$fromCache) {
+            $parts = explode('/', $repo, 2);
+            $owner = $parts[0] !== '' ? $parts[0] : 'mike37510';
+            $name = ($parts[1] ?? '') !== '' ? $parts[1] : 'WharfMaster';
+            $apiUrl = 'https://api.github.com/repos/' . rawurlencode($owner) . '/' . rawurlencode($name) . '/releases/latest';
+
+            $ctx = stream_context_create([
+                'http' => [
+                    'method' => 'GET',
+                    'timeout' => 6,
+                    'header' => "Accept: application/vnd.github+json\r\nUser-Agent: WharfMaster/" . ($current !== '' ? $current : 'dev') . "\r\n",
+                    'ignore_errors' => true,
+                ],
+            ]);
+            $body = @file_get_contents($apiUrl, false, $ctx);
+            if ($body === false || $body === '') {
+                $error = 'Impossible de joindre GitHub (releases)';
+            } else {
+                $data = json_decode($body, true);
+                if (!is_array($data) || empty($data['tag_name'])) {
+                    $error = 'Réponse GitHub invalide';
+                } else {
+                    $latest = ltrim((string) $data['tag_name'], 'vV');
+                    $releaseUrl = (string) ($data['html_url'] ?? $releaseUrl);
+                    $releaseName = (string) ($data['name'] ?? '');
+                    $checkedAt = time();
+                    if ($cacheDir !== '' && (is_dir($cacheDir) || @mkdir($cacheDir, 0755, true))) {
+                        @file_put_contents($cacheFile, json_encode([
+                            'latest' => $latest,
+                            'releaseUrl' => $releaseUrl,
+                            'releaseName' => $releaseName,
+                            'checkedAt' => $checkedAt,
+                        ], JSON_UNESCAPED_SLASHES));
+                    }
+                }
+            }
+        }
+
+        $updateAvailable = false;
+        if ($latest !== '' && $current !== '') {
+            $updateAvailable = $this->versionCompareSemver($latest, $current) > 0;
+        }
+
+        return Response::json([
+            'Current' => $current,
+            'Latest' => $latest,
+            'UpdateAvailable' => $updateAvailable,
+            'ReleaseUrl' => $releaseUrl,
+            'ReleaseName' => $releaseName,
+            'CheckedAt' => $checkedAt,
+            'FromCache' => $fromCache,
+            'Error' => $error !== '' ? $error : null,
+        ]);
+    }
+
+    /** @return int -1 if a<b, 0 if equal, 1 if a>b */
+    private function versionCompareSemver(string $a, string $b): int
+    {
+        $pa = array_map('intval', explode('.', preg_replace('/[^0-9.]/', '', $a) ?: '0'));
+        $pb = array_map('intval', explode('.', preg_replace('/[^0-9.]/', '', $b) ?: '0'));
+        $n = max(count($pa), count($pb), 3);
+        for ($i = 0; $i < $n; $i++) {
+            $x = $pa[$i] ?? 0;
+            $y = $pb[$i] ?? 0;
+            if ($x > $y) {
+                return 1;
+            }
+            if ($x < $y) {
+                return -1;
+            }
+        }
+        return 0;
+    }
+
     // --- Portainer CE compatibility helpers ---
 
     /**

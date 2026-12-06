@@ -110,6 +110,7 @@ export const Api = (() => {
     docker,
     dockerOn,
     status: () => request('/api/status'),
+    appUpdate: () => request('/api/system/app-update'),
     host: () => request('/api/system/host'),
     metricsHistory: (scope = 'ep:1', opts = {}) => {
       const q = new URLSearchParams({ scope: String(scope || 'ep:1') });

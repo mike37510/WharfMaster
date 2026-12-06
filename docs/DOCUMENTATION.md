@@ -1,6 +1,6 @@
 # WharfMaster — Documentation
 
-Guide d’utilisation de la console et de l’**API HTTP**. Version applicative : **2.6.6**.
+Guide d’utilisation de la console et de l’**API HTTP**. Version applicative : **2.6.7**.
 
 | | |
 |---|---|
@@ -270,6 +270,7 @@ Le reverse-proxy (npmplus, nginx, Traefik…) doit transmettre `Upgrade` et `Con
 | GET | `/api/system/version` | non | Version + image agent |
 | GET | `/api/health` | non | Checks docker / compose / data / sqlite |
 | GET | `/api/system/diagnostics` | admin | Diagnostics détaillés |
+| GET | `/api/system/app-update` | user | Vérifie une release GitHub plus récente (cache ~6 h) ; champs `UpdateAvailable`, `Latest`, `ReleaseUrl` |
 | GET | `/api/users/admin/check` | non | `{ "adminInit": true\|false }` |
 | POST | `/api/users/admin/init` | non* | Premier admin |
 | POST | `/api/auth` | non | Login → `{ jwt }` |

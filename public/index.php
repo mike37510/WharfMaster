@@ -123,9 +123,15 @@ if ($path === '/app' || str_starts_with($path, '/app/')) {
         echo "WharfMaster UI manquante (public/app.html).\n";
         exit;
     }
+    $html = (string) file_get_contents($spa);
+    // Bust navigateur : version liée au mtime réel des assets (évite un ?v= figé obsolète)
+    $jsVer = is_file(__DIR__ . '/assets/js/app.js') ? (string) filemtime(__DIR__ . '/assets/js/app.js') : (string) time();
+    $cssVer = is_file(__DIR__ . '/assets/css/app.css') ? (string) filemtime(__DIR__ . '/assets/css/app.css') : (string) time();
+    $html = preg_replace('/\/assets\/css\/app\.css\?v=[^"\']+/', '/assets/css/app.css?v=' . $cssVer, $html, 1) ?? $html;
+    $html = preg_replace('/\/assets\/js\/app\.js\?v=[^"\']+/', '/assets/js/app.js?v=' . $jsVer, $html, 1) ?? $html;
     header('Content-Type: text/html; charset=utf-8');
     header('Cache-Control: no-store');
-    readfile($spa);
+    echo $html;
     exit;
 }
 

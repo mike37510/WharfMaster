@@ -798,6 +798,9 @@ export function installCore() {
     bag.ensureAlertPolling();
     bag.refreshAlerts();
     bag.bindPageHelp?.();
+    try {
+      await bag.refreshAppUpdateBadge?.(true);
+    } catch (_) {}
   }
 
   bag.ensureAppVersion = async function ensureAppVersion() {
@@ -815,6 +818,50 @@ export function installCore() {
     return v ? `v${v}` : '';
   }
 
+  /** Applique l’état MAJ sur tous les badges présents dans le DOM (re-query après await). */
+  bag.applyAppUpdateBadge = function applyAppUpdateBadge(info) {
+    const nodes = document.querySelectorAll('#brand-upd, #brand-upd-top');
+    if (!nodes.length) return;
+    const available = !!(info && (info.UpdateAvailable === true || info.UpdateAvailable === 1 || info.UpdateAvailable === 'true'));
+    const latestRaw = info?.Latest != null ? String(info.Latest).replace(/^v/i, '') : '';
+    const latest = latestRaw ? `v${latestRaw}` : '';
+    const href = (info && info.ReleaseUrl) || 'https://github.com/mike37510/WharfMaster/releases';
+    const title = available
+      ? (latest
+        ? `Mise à jour disponible : ${latest} (actuel ${bag.appVersionLabel() || '?'}) — ouvrir la release`
+        : 'Une nouvelle version est disponible')
+      : 'WharfMaster est à jour';
+    const label = available ? (latest ? `MAJ ${latest}` : 'MAJ') : 'MAJ';
+    nodes.forEach((badge) => {
+      badge.href = href;
+      badge.title = title;
+      badge.textContent = label;
+      badge.classList.toggle('is-on', available);
+      if (available) badge.removeAttribute('hidden');
+      else badge.setAttribute('hidden', '');
+    });
+  }
+
+  /** Vérifie GitHub (via API) et affiche le badge MAJ à côté de la version / topbar. */
+  bag.refreshAppUpdateBadge = async function refreshAppUpdateBadge(force = false) {
+    try {
+      let info = null;
+      if (!force && bag.state.appUpdate && bag.state.appUpdate._at
+        && (Date.now() - bag.state.appUpdate._at) < 30 * 60 * 1000) {
+        info = bag.state.appUpdate;
+      } else {
+        info = await bag.Api.appUpdate();
+        bag.state.appUpdate = { ...(info || {}), _at: Date.now() };
+      }
+      // Re-query DOM after await: le shell peut avoir été re-rendu pendant l’appel API
+      bag.applyAppUpdateBadge(info);
+      return info;
+    } catch (_) {
+      bag.applyAppUpdateBadge(null);
+      return null;
+    }
+  }
+
   bag.boot = async function boot() {
     await bag.ensureAppVersion();
     if (!(await bag.ensureSession())) {
@@ -824,6 +871,11 @@ export function installCore() {
     bag.state._settingsLoaded = false;
     await bag.loadPublicUrl();
     bag.state._settingsLoaded = true;
+    // Précharge l’info MAJ avant le 1er shell pour l’afficher dès le rendu
+    try {
+      const info = await bag.Api.appUpdate();
+      bag.state.appUpdate = { ...(info || {}), _at: Date.now() };
+    } catch (_) {}
     await bag.route();
   }
 

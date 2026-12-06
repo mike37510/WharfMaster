@@ -148,6 +148,7 @@ final class App
         $R->get('/api/settings', fn () => Response::json($ctx->formatSettings()));
         $R->put('/api/settings', fn ($r, $p) => $sys->updateSettings($r, $u($p)));
         $R->get('/api/system/diagnostics', fn ($r, $p) => $sys->diagnostics($u($p)));
+        $R->get('/api/system/app-update', fn () => $sys->appUpdateCheck());
         $R->get('/api/backup', fn ($r, $p) => $sys->downloadBackup($r, $u($p)));
         $R->post('/api/backup/inspect', fn ($r, $p) => $sys->inspectBackup($r, $u($p)));
         $R->get('/api/backups', fn ($r, $p) => $sys->listStoredBackups($u($p)));

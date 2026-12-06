@@ -307,6 +307,28 @@ export function install() {
     </nav>`;
   }
 
+  /** Badge MAJ (état issu de bag.state.appUpdate si déjà connu). */
+  bag.brandUpdateBadgeHtml = function brandUpdateBadgeHtml(id = 'brand-upd') {
+    const info = bag.state.appUpdate || null;
+    const available = !!(info && (info.UpdateAvailable === true || info.UpdateAvailable === 1 || info.UpdateAvailable === 'true'));
+    const latestRaw = info?.Latest != null ? String(info.Latest).replace(/^v/i, '') : '';
+    const latest = latestRaw ? `v${latestRaw}` : '';
+    const href = bag.esc((info && info.ReleaseUrl) || 'https://github.com/mike37510/WharfMaster/releases');
+    const label = available ? (latest ? `MAJ ${latest}` : 'MAJ') : 'MAJ';
+    const title = available
+      ? bag.esc(latest
+        ? `Mise à jour disponible : ${latest} (actuel ${bag.appVersionLabel() || '?'})`
+        : 'Une nouvelle version est disponible')
+      : 'WharfMaster est à jour';
+    const onCls = available ? ' is-on' : '';
+    const hiddenAttr = available ? '' : ' hidden';
+    // Styles inline : visibles même si l’ancien CSS est encore en cache
+    const style = available
+      ? ' style="display:inline-flex!important;align-items:center;font-size:11px;font-weight:700;line-height:1;padding:4px 8px;border-radius:999px;text-decoration:none;color:#0b1220;background:linear-gradient(135deg,#fbbf24,#f59e0b);border:1px solid rgba(251,191,36,.55);white-space:nowrap;"'
+      : '';
+    return `<a class="brand-upd${onCls}" id="${bag.esc(id)}"${hiddenAttr}${style} href="${href}" target="_blank" rel="noopener noreferrer" title="${title}">${bag.esc(label)}</a>`;
+  }
+
   bag.shell = function shell(title, bodyHtml, opts = {}) {
     const subtitle = opts.subtitle || '';
     const hidePageHeader = !!opts.hidePageHeader;
@@ -359,7 +381,10 @@ export function install() {
         <aside class="sidebar${collapsed ? ' is-collapsed' : ''}">
           <div class="brand brand-full">
             ${bag.brandLogoImg('brand-logo-img brand-logo-wide', '/assets/img/wharfmaster-logo-light-sm.png')}
-            <div class="brand-ver">${bag.esc(bag.appVersionLabel() || '…')}</div>
+            <div class="brand-ver" id="brand-ver">
+              <span class="brand-ver-num">${bag.esc(bag.appVersionLabel() || '…')}</span>
+              ${bag.brandUpdateBadgeHtml('brand-upd')}
+            </div>
           </div>
           <div class="nav-section">
             <nav class="nav">${nav}</nav>
@@ -384,6 +409,7 @@ export function install() {
               ${subtitle ? `<p class="sub">${bag.esc(subtitle)}</p>` : ''}
             </div>
             <div class="topbar-right">
+              ${bag.brandUpdateBadgeHtml('brand-upd-top')}
               ${(bag.state.endpoints || []).length > 1 ? `<label class="node-select-wrap"><span>Nœud</span><select id="endpoint-select">${epOptions}</select></label>` : ''}
               <span class="status-online ${bag.state.dockerOnline ? '' : 'is-offline'}" id="status-online">
                 <span class="dot"></span>${bag.state.dockerOnline ? 'En ligne' : 'Hors ligne'}

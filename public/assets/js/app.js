@@ -113,6 +113,7 @@
       docker,
       dockerOn,
       status: () => request("/api/status"),
+      appUpdate: () => request("/api/system/app-update"),
       host: () => request("/api/system/host"),
       metricsHistory: (scope = "ep:1", opts = {}) => {
         const q = new URLSearchParams({ scope: String(scope || "ep:1") });
@@ -1229,6 +1230,10 @@
       bag.ensureAlertPolling();
       bag.refreshAlerts();
       bag.bindPageHelp?.();
+      try {
+        await bag.refreshAppUpdateBadge?.(true);
+      } catch (_) {
+      }
     };
     bag.ensureAppVersion = async function ensureAppVersion() {
       if (bag.state.appVersion) return bag.state.appVersion;
@@ -1244,6 +1249,40 @@
       const v = bag.state.appVersion || "";
       return v ? `v${v}` : "";
     };
+    bag.applyAppUpdateBadge = function applyAppUpdateBadge(info) {
+      const nodes = document.querySelectorAll("#brand-upd, #brand-upd-top");
+      if (!nodes.length) return;
+      const available = !!(info && (info.UpdateAvailable === true || info.UpdateAvailable === 1 || info.UpdateAvailable === "true"));
+      const latestRaw = info?.Latest != null ? String(info.Latest).replace(/^v/i, "") : "";
+      const latest = latestRaw ? `v${latestRaw}` : "";
+      const href = info && info.ReleaseUrl || "https://github.com/mike37510/WharfMaster/releases";
+      const title = available ? latest ? `Mise \xE0 jour disponible : ${latest} (actuel ${bag.appVersionLabel() || "?"}) \u2014 ouvrir la release` : "Une nouvelle version est disponible" : "WharfMaster est \xE0 jour";
+      const label = available ? latest ? `MAJ ${latest}` : "MAJ" : "MAJ";
+      nodes.forEach((badge) => {
+        badge.href = href;
+        badge.title = title;
+        badge.textContent = label;
+        badge.classList.toggle("is-on", available);
+        if (available) badge.removeAttribute("hidden");
+        else badge.setAttribute("hidden", "");
+      });
+    };
+    bag.refreshAppUpdateBadge = async function refreshAppUpdateBadge(force = false) {
+      try {
+        let info = null;
+        if (!force && bag.state.appUpdate && bag.state.appUpdate._at && Date.now() - bag.state.appUpdate._at < 30 * 60 * 1e3) {
+          info = bag.state.appUpdate;
+        } else {
+          info = await bag.Api.appUpdate();
+          bag.state.appUpdate = { ...info || {}, _at: Date.now() };
+        }
+        bag.applyAppUpdateBadge(info);
+        return info;
+      } catch (_) {
+        bag.applyAppUpdateBadge(null);
+        return null;
+      }
+    };
     bag.boot = async function boot() {
       await bag.ensureAppVersion();
       if (!await bag.ensureSession()) {
@@ -1253,6 +1292,11 @@
       bag.state._settingsLoaded = false;
       await bag.loadPublicUrl();
       bag.state._settingsLoaded = true;
+      try {
+        const info = await bag.Api.appUpdate();
+        bag.state.appUpdate = { ...info || {}, _at: Date.now() };
+      } catch (_) {
+      }
       await bag.route();
     };
   }
@@ -2551,6 +2595,19 @@
       }).join("")}
     </nav>`;
     };
+    bag.brandUpdateBadgeHtml = function brandUpdateBadgeHtml(id = "brand-upd") {
+      const info = bag.state.appUpdate || null;
+      const available = !!(info && (info.UpdateAvailable === true || info.UpdateAvailable === 1 || info.UpdateAvailable === "true"));
+      const latestRaw = info?.Latest != null ? String(info.Latest).replace(/^v/i, "") : "";
+      const latest = latestRaw ? `v${latestRaw}` : "";
+      const href = bag.esc(info && info.ReleaseUrl || "https://github.com/mike37510/WharfMaster/releases");
+      const label = available ? latest ? `MAJ ${latest}` : "MAJ" : "MAJ";
+      const title = available ? bag.esc(latest ? `Mise \xE0 jour disponible : ${latest} (actuel ${bag.appVersionLabel() || "?"})` : "Une nouvelle version est disponible") : "WharfMaster est \xE0 jour";
+      const onCls = available ? " is-on" : "";
+      const hiddenAttr = available ? "" : " hidden";
+      const style = available ? ' style="display:inline-flex!important;align-items:center;font-size:11px;font-weight:700;line-height:1;padding:4px 8px;border-radius:999px;text-decoration:none;color:#0b1220;background:linear-gradient(135deg,#fbbf24,#f59e0b);border:1px solid rgba(251,191,36,.55);white-space:nowrap;"' : "";
+      return `<a class="brand-upd${onCls}" id="${bag.esc(id)}"${hiddenAttr}${style} href="${href}" target="_blank" rel="noopener noreferrer" title="${title}">${bag.esc(label)}</a>`;
+    };
     bag.shell = function shell(title, bodyHtml, opts = {}) {
       const subtitle = opts.subtitle || "";
       const hidePageHeader = !!opts.hidePageHeader;
@@ -2591,7 +2648,10 @@
         <aside class="sidebar${collapsed ? " is-collapsed" : ""}">
           <div class="brand brand-full">
             ${bag.brandLogoImg("brand-logo-img brand-logo-wide", "/assets/img/wharfmaster-logo-light-sm.png")}
-            <div class="brand-ver">${bag.esc(bag.appVersionLabel() || "\u2026")}</div>
+            <div class="brand-ver" id="brand-ver">
+              <span class="brand-ver-num">${bag.esc(bag.appVersionLabel() || "\u2026")}</span>
+              ${bag.brandUpdateBadgeHtml("brand-upd")}
+            </div>
           </div>
           <div class="nav-section">
             <nav class="nav">${nav}</nav>
@@ -2616,6 +2676,7 @@
               ${subtitle ? `<p class="sub">${bag.esc(subtitle)}</p>` : ""}
             </div>
             <div class="topbar-right">
+              ${bag.brandUpdateBadgeHtml("brand-upd-top")}
               ${(bag.state.endpoints || []).length > 1 ? `<label class="node-select-wrap"><span>N\u0153ud</span><select id="endpoint-select">${epOptions}</select></label>` : ""}
               <span class="status-online ${bag.state.dockerOnline ? "" : "is-offline"}" id="status-online">
                 <span class="dot"></span>${bag.state.dockerOnline ? "En ligne" : "Hors ligne"}

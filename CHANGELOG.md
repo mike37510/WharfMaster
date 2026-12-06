@@ -4,6 +4,17 @@ Toutes les dates sont en UTC+1.
 
 ## Unreleased
 
+## [2.6.7] — 2026-12-06
+
+### Ajouté
+- Indicateur **MAJ** à côté de la version (logo) quand une release GitHub plus récente est disponible (`GET /api/system/app-update`, cache ~6 h)
+
+### Docs
+- README + DOCUMENTATION alignés sur 2.6.7
+
+### Compatibilité
+- Image / tag agent par défaut : **`wharfmaster-agent:2.6.0`** (inchangé)
+
 ## [2.6.6] — 2026-12-06
 
 ### Ajouté
