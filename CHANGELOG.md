@@ -4,6 +4,25 @@ Toutes les dates sont en UTC+1.
 
 ## Unreleased
 
+## [2.6.3] — 2026-12-06
+
+### Changé
+- Topologie : **Tout déplier** ouvre toute l’arborescence (pas seulement le niveau 1)
+- Topologie : liens **pointillés** = appartenance conteneur (stack / réseau / volume) dès que les nœuds sont visibles ; **plein** = arborescence — même jeu de liens avec ou sans sélection
+- Topologie : zoom 3D plus progressif (molette proportionnelle, freinage à l’approche)
+- Topologie : espacement renforcé après dépliage complet ; **3D** avec vrai volume (couches Z, ressorts XY)
+- Topologie 3D : perfs (répulsion grille, liens métier précalculés, redraw orbit coalescé)
+
+### Corrigé
+- Topologie : associations réseau/volume manquantes hors sélection
+- Topologie : case « Inclure arrêtés » retirée (toujours inclus)
+
+### Docs
+- README + DOCUMENTATION alignés sur 2.6.3
+
+### Compatibilité
+- Image / tag agent par défaut : **`wharfmaster-agent:2.6.0`** (inchangé)
+
 ## [2.6.2] — 2026-12-06
 
 ### Ajouté

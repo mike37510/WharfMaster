@@ -8352,7 +8352,8 @@ ${tip}`;
         scopeMine: false,
         selected: null,
         cam: { ox: 0, oy: 0, k: 1 },
-        cam3: { yaw: 0.55, pitch: 0.42, dist: 780 },
+        cam3: { yaw: 0.55, pitch: 0.42, dist: 780, target: { x: 0, y: 0, z: 0 } },
+        camFitted: false,
         viewMode: "2d",
         positions: /* @__PURE__ */ new Map(),
         filters: {
@@ -8375,14 +8376,19 @@ ${tip}`;
       };
     }
     if (typeof bag.state.topoUi.query !== "string") bag.state.topoUi.query = "";
-    if (!bag.state.topoUi.cam3) bag.state.topoUi.cam3 = { yaw: 0.55, pitch: 0.42, dist: 780 };
+    if (!bag.state.topoUi.cam3) bag.state.topoUi.cam3 = { yaw: 0.55, pitch: 0.42, dist: 780, target: { x: 0, y: 0, z: 0 } };
+    if (!bag.state.topoUi.cam3.target) bag.state.topoUi.cam3.target = { x: 0, y: 0, z: 0 };
     if (bag.state.topoUi.viewMode !== "3d") bag.state.topoUi.viewMode = bag.state.topoUi.viewMode || "2d";
     const PHYS = {
-      springStrength: 0.06,
-      friction: 0.86,
-      centerPull: 4e-4,
-      repelPad: 36
+      springStrength: 0.045,
+      membershipSpring: 0.028,
+      friction: 0.88,
+      centerPull: 22e-5,
+      repelPad: 52,
+      softRepel: 420
+      // portée répulsion douce (écarte les amas)
     };
+    const MEMBERSHIP_KINDS = /* @__PURE__ */ new Set(["stack_container", "container_network", "container_volume"]);
     const TYPE_R = {
       root: 22,
       endpoint: 16,
@@ -8409,7 +8415,7 @@ ${tip}`;
       bag.root.innerHTML = bag.shell("Topologie", `
       ${bag.pageHeader("Topologie infra")}
       <p class="muted" style="margin:0 0 12px">
-        Graphe force (API <code>/api/topology</code>) \u2014 modes <strong>2D</strong> / <strong>3D</strong>, filtres, double-clic pour d\xE9plier.
+        Graphe force \u2014 <strong>plein</strong> = arborescence, <strong>pointill\xE9s</strong> = liens conteneur (stack / r\xE9seau / volume).
       </p>
       <div class="topo-global-toolbar">
         <div class="topo-view-switch" role="group" aria-label="Mode d\u2019affichage">
@@ -8417,7 +8423,6 @@ ${tip}`;
           <button type="button" class="topo-view-btn ${ui.viewMode === "3d" ? "is-active" : ""}" data-topo-view="3d" aria-pressed="${ui.viewMode === "3d"}">3D</button>
         </div>
         ${isAdmin ? `<label class="topo-check"><input type="checkbox" id="topo-scope-mine" ${ui.scopeMine ? "checked" : ""}> Scope personnel</label>` : ""}
-        <label class="topo-check"><input type="checkbox" id="topo-stopped" ${ui.includeStopped ? "checked" : ""}> Inclure arr\xEAt\xE9s</label>
         <button type="button" class="btn btn-sm" id="topo-expand-all">Tout d\xE9plier</button>
         <button type="button" class="btn btn-sm" id="topo-collapse">Replier</button>
         <button type="button" class="btn btn-sm" id="topo-fit">Recadrer</button>
@@ -8452,16 +8457,15 @@ ${tip}`;
       bag.bindPageHelp?.();
       const load = async () => {
         ui.scopeMine = isAdmin && !!document.getElementById("topo-scope-mine")?.checked;
-        ui.includeStopped = !!document.getElementById("topo-stopped")?.checked;
         const stage = document.getElementById("topo-stage");
         const meta = document.getElementById("topo-meta");
         if (stage) stage.innerHTML = `<div class="muted" style="padding:24px">Chargement\u2026</div>`;
         try {
           const data = await bag.Api.topology({
-            scope: ui.scopeMine ? "mine" : void 0,
-            includeStopped: ui.includeStopped
+            scope: ui.scopeMine ? "mine" : void 0
           });
           bag.state.topoData = data;
+          ui.camFitted = false;
           if (meta) {
             meta.textContent = `${(data.endpoints || []).length} n\u0153uds \xB7 ${(data.stacks || []).length} stacks \xB7 ${(data.networks || []).length} r\xE9seaux \xB7 ${(data.volumes || []).length} vol \xB7 ${(data.containers || []).length} ctr`;
           }
@@ -8471,12 +8475,27 @@ ${tip}`;
         }
       };
       document.getElementById("topo-scope-mine")?.addEventListener("change", load);
-      document.getElementById("topo-stopped")?.addEventListener("change", load);
       document.getElementById("topo-expand-all")?.addEventListener("click", () => {
         const d = bag.state.topoData;
         if (!d) return;
-        ui.expanded = /* @__PURE__ */ new Set(["root"]);
-        (d.endpoints || []).forEach((e) => ui.expanded.add(`e:${e.id}`));
+        const next = /* @__PURE__ */ new Set(["root"]);
+        (d.endpoints || []).forEach((e) => {
+          const eid = `e:${e.id}`;
+          next.add(eid);
+          next.add(`sf:${eid}`);
+          next.add(`nf:${eid}`);
+          next.add(`vf:${eid}`);
+          next.add(`of:${eid}`);
+        });
+        (d.stacks || []).forEach((s) => next.add(`s:${s.id}`));
+        (d.networks || []).forEach((n) => next.add(`n:${n.id}`));
+        (d.volumes || []).forEach((v) => {
+          if (v?.id) next.add(v.id);
+          else if (v?.name != null && v?.endpointId != null) next.add(`v:${v.endpointId}:${v.name}`);
+        });
+        ui.expanded = next;
+        ui.positions = /* @__PURE__ */ new Map();
+        ui.camFitted = false;
         bag.renderTopologyGraph(d);
       });
       document.getElementById("topo-collapse")?.addEventListener("click", () => {
@@ -8485,14 +8504,24 @@ ${tip}`;
         if (d) bag.renderTopologyGraph(d);
       });
       document.getElementById("topo-fit")?.addEventListener("click", () => {
-        bag.fitTopologyCamera?.();
-        bag.state.topoWake?.();
+        bag.fitTopologyCamera?.({ force: true });
+        bag.state.topoWake?.({ redrawOnly: true });
       });
       document.querySelectorAll("[data-topo-view]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const mode = btn.getAttribute("data-topo-view") === "3d" ? "3d" : "2d";
           if (ui.viewMode === mode) return;
           ui.viewMode = mode;
+          ui.camFitted = false;
+          if (mode === "3d") {
+            ui.positions.forEach((p, id) => {
+              ui.positions.set(id, { x: p.x, y: p.y, z: void 0 });
+            });
+          } else {
+            ui.positions.forEach((p, id) => {
+              ui.positions.set(id, { x: p.x, y: p.y, z: 0 });
+            });
+          }
           document.querySelectorAll("[data-topo-view]").forEach((b) => {
             const on = b.getAttribute("data-topo-view") === mode;
             b.classList.toggle("is-active", on);
@@ -8819,31 +8848,61 @@ ${tip}`;
               });
             }
             const visibleIds = new Set(nodes.map((n) => n.id));
+            const hasKind = (a, b, kind) => edges.some(
+              (e2) => e2.kind === kind && (e2.from === a && e2.to === b || e2.from === b && e2.to === a)
+            );
+            const volIdFor = (c, name) => {
+              if (!name) return null;
+              const exact = `v:${c.endpointId}:${name}`;
+              if (visibleIds.has(exact)) return exact;
+              for (const id of visibleIds) {
+                if (id.startsWith("v:") && id.endsWith(`:${name}`)) return id;
+              }
+              return exact;
+            };
             linksRaw.forEach((l) => {
               if (l?.type !== "container_volume") return;
               const from = String(l.from || "");
               const to = String(l.to || "");
-              if (visibleIds.has(from) && visibleIds.has(to)) {
-                if (!edges.some((e2) => e2.from === from && e2.to === to && e2.kind === "container_volume")) {
-                  addEdge(from, to, "container_volume");
-                }
+              if (visibleIds.has(from) && visibleIds.has(to) && !hasKind(from, to, "container_volume")) {
+                addEdge(from, to, "container_volume");
               }
+            });
+            containers.forEach((c) => {
+              const cid = `c:${c.id}`;
+              if (!visibleIds.has(cid)) return;
+              (c.networks || []).forEach((cn) => {
+                if (!cn?.id) return;
+                const nid = `n:${cn.id}`;
+                if (!visibleIds.has(nid) || hasKind(nid, cid, "container_network")) return;
+                addEdge(nid, cid, "container_network");
+              });
+              (c.volumes || []).forEach((mv) => {
+                if (!mv?.name || String(mv.type || "volume").toLowerCase() !== "volume") return;
+                const vid = volIdFor(c, mv.name);
+                if (!vid || !visibleIds.has(vid) || hasKind(cid, vid, "container_volume")) return;
+                addEdge(cid, vid, "container_volume");
+              });
             });
           }
         });
       }
       return { nodes, edges };
     };
-    function idealLink(a, b) {
-      if (a.type === "root" || b.type === "root") return 150;
-      if (a.type === "endpoint" || b.type === "endpoint") return 130;
-      if (a.type === "folder" || b.type === "folder") return 110;
-      if (a.type === "volume" || b.type === "volume") return 100;
-      return 95;
+    function idealLink(a, b, kind, spread = 1) {
+      let base = 120;
+      if (a.type === "root" || b.type === "root") base = 200;
+      else if (a.type === "endpoint" || b.type === "endpoint") base = 170;
+      else if (a.type === "folder" || b.type === "folder") base = 145;
+      else if (MEMBERSHIP_KINDS.has(kind)) base = 155;
+      else if (a.type === "volume" || b.type === "volume") base = 130;
+      else base = 125;
+      return base * spread;
     }
     function seedPositions(nodes, edges, w, h, prev) {
       const cx = 0;
       const cy = 0;
+      const spread = Math.max(1, Math.sqrt(nodes.length / 28));
       const byParent = /* @__PURE__ */ new Map();
       nodes.forEach((n) => {
         if (!n.parent) return;
@@ -8860,28 +8919,33 @@ ${tip}`;
         pos.set(id, { x, y });
       };
       place("root", cx, cy);
-      const walk = (parentId, baseAngle) => {
+      const walk = (parentId, baseAngle, depth) => {
         const kids = byParent.get(parentId) || [];
         if (!kids.length) return;
         const n = kids.length;
-        const sweep = Math.min(Math.PI * 1.7, Math.max(0.9, n * 0.42));
-        const radius = Math.max(90, 55 + n * 18);
+        const sweep = Math.min(Math.PI * 1.85, Math.max(1, n * 0.48));
+        const radius = Math.max(120, (70 + n * 26 + depth * 18) * spread);
         const step = n === 1 ? 0 : sweep / (n - 1);
         const start = baseAngle - sweep / 2;
         const parent = pos.get(parentId) || { x: 0, y: 0 };
         kids.forEach((k, i) => {
           const a = n === 1 ? baseAngle : start + i * step;
           place(k.id, parent.x + Math.cos(a) * radius, parent.y + Math.sin(a) * radius);
-          walk(k.id, a);
+          walk(k.id, a, depth + 1);
         });
       };
-      walk("root", -Math.PI / 2);
+      walk("root", -Math.PI / 2, 0);
       nodes.forEach((n) => {
-        if (!pos.has(n.id)) pos.set(n.id, { x: (Math.random() - 0.5) * 80, y: (Math.random() - 0.5) * 80 });
+        if (!pos.has(n.id)) {
+          pos.set(n.id, {
+            x: (Math.random() - 0.5) * 120 * spread,
+            y: (Math.random() - 0.5) * 120 * spread
+          });
+        }
         if (!prev.has(n.id)) {
           const p = pos.get(n.id);
-          p.x += (Math.random() - 0.5) * 12;
-          p.y += (Math.random() - 0.5) * 12;
+          p.x += (Math.random() - 0.5) * 28 * spread;
+          p.y += (Math.random() - 0.5) * 28 * spread;
         }
       });
       void edges;
@@ -8895,37 +8959,56 @@ ${tip}`;
         bag.state.topoRaf = 0;
       }
     };
-    bag.fitTopologyCamera = function fitTopologyCamera() {
+    bag.fitTopologyCamera = function fitTopologyCamera(opts = {}) {
       const ui = bag.state.topoUi;
       const sim = bag.state.topoSim;
       if (!sim?.particles?.length) return;
+      if (ui.camFitted && !opts.force) return;
       if (ui.viewMode === "3d") {
         let maxR = 80;
+        let cx = 0;
+        let cy = 0;
+        let cz = 0;
         sim.particles.forEach((p) => {
+          cx += p.x;
+          cy += p.y;
+          cz += p.z || 0;
           maxR = Math.max(maxR, Math.hypot(p.x, p.y, p.z || 0));
         });
-        ui.cam3.dist = Math.min(2800, Math.max(220, maxR * 2.35));
-        ui.cam3.yaw = 0.55;
-        ui.cam3.pitch = 0.42;
-        return;
+        const n = sim.particles.length || 1;
+        if (!ui.cam3.target) ui.cam3.target = { x: 0, y: 0, z: 0 };
+        ui.cam3.target.x = cx / n;
+        ui.cam3.target.y = cy / n;
+        ui.cam3.target.z = cz / n;
+        let maxZ = 0;
+        sim.particles.forEach((p) => {
+          maxZ = Math.max(maxZ, Math.abs(p.z || 0));
+        });
+        ui.cam3.dist = Math.min(4200, Math.max(320, maxR * 2.4 + maxZ * 1.1));
+        if (!ui.camFitted || opts.force) {
+          ui.cam3.yaw = 0.85;
+          ui.cam3.pitch = 0.72;
+        }
+      } else {
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
+        sim.particles.forEach((p) => {
+          minX = Math.min(minX, p.x);
+          maxX = Math.max(maxX, p.x);
+          minY = Math.min(minY, p.y);
+          maxY = Math.max(maxY, p.y);
+        });
+        const pad = 80;
+        const gw = Math.max(40, maxX - minX + pad * 2);
+        const gh = Math.max(40, maxY - minY + pad * 2);
+        const k = Math.min(6, Math.max(0.15, Math.min(sim.width / gw, sim.height / gh) * 0.92));
+        ui.cam.k = k;
+        ui.cam.ox = sim.width / 2 - (minX + maxX) / 2 * k;
+        ui.cam.oy = sim.height / 2 - (minY + maxY) / 2 * k;
       }
-      let minX = Infinity;
-      let maxX = -Infinity;
-      let minY = Infinity;
-      let maxY = -Infinity;
-      sim.particles.forEach((p) => {
-        minX = Math.min(minX, p.x);
-        maxX = Math.max(maxX, p.x);
-        minY = Math.min(minY, p.y);
-        maxY = Math.max(maxY, p.y);
-      });
-      const pad = 80;
-      const gw = Math.max(40, maxX - minX + pad * 2);
-      const gh = Math.max(40, maxY - minY + pad * 2);
-      const k = Math.min(6, Math.max(0.15, Math.min(sim.width / gw, sim.height / gh) * 0.92));
-      ui.cam.k = k;
-      ui.cam.ox = sim.width / 2 - (minX + maxX) / 2 * k;
-      ui.cam.oy = sim.height / 2 - (minY + maxY) / 2 * k;
+      ui.camFitted = true;
     };
     bag.renderTopologyGraph = function renderTopologyGraph(data) {
       const stage = document.getElementById("topo-stage");
@@ -8962,18 +9045,37 @@ ${tip}`;
         ui.cam.ox = width / 2;
         ui.cam.oy = height / 2;
       }
-      const depthFor = (type) => {
+      const spread = Math.max(1, Math.sqrt(nodes.length / 28));
+      const zBand = (type) => {
         if (type === "root") return 0;
-        if (type === "endpoint") return 18;
-        if (type === "folder") return 36;
-        if (type === "stack" || type === "network" || type === "volume") return 70;
-        return 110;
+        if (type === "endpoint") return 0;
+        if (type === "folder") return 120;
+        if (type === "stack") return -180;
+        if (type === "network") return 260;
+        if (type === "volume") return -300;
+        return 380;
+      };
+      const idHash = (id) => {
+        let h = 2166136261;
+        for (let i = 0; i < id.length; i++) {
+          h ^= id.charCodeAt(i);
+          h = Math.imul(h, 16777619);
+        }
+        return (h >>> 0) / 4294967295;
+      };
+      const zHomeFor = (n) => {
+        const h = idHash(n.id);
+        const band = zBand(n.type) * spread;
+        const side = h > 0.5 ? 1 : -1;
+        return band * side * (0.65 + h * 0.7) + (h - 0.5) * 220 * spread;
       };
       const seeded = seedPositions(nodes, edges, width, height, ui.positions);
       const particles = nodes.map((n) => {
         const s = seeded.get(n.id) || { x: 0, y: 0 };
         const prev = ui.positions.get(n.id);
-        const z0 = prev?.z != null ? prev.z : is3d ? (Math.random() - 0.5) * 40 + depthFor(n.type) * (Math.random() > 0.5 ? 1 : -0.4) : 0;
+        const home = zHomeFor(n);
+        const keepZ = is3d && prev?.z != null && Math.abs(prev.z) > 12;
+        const z0 = is3d ? keepZ ? prev.z : home : 0;
         return {
           id: n.id,
           type: n.type,
@@ -8988,7 +9090,9 @@ ${tip}`;
           radius: TYPE_R[n.type] || 10,
           x: s.x,
           y: s.y,
-          z: is3d ? z0 : 0,
+          z: z0,
+          zHome: home,
+          h: idHash(n.id),
           vx: 0,
           vy: 0,
           vz: 0,
@@ -8997,27 +9101,147 @@ ${tip}`;
       });
       const byId = new Map(particles.map((p) => [p.id, p]));
       const links = edges.map((e) => ({ sourceId: e.from, targetId: e.to, kind: e.kind })).filter((l) => byId.has(l.sourceId) && byId.has(l.targetId));
+      const assocPairs = [];
+      {
+        const seen = /* @__PURE__ */ new Set();
+        const data2 = bag.state.topoData || {};
+        const addPair = (a, b) => {
+          if (!a || !b || a.id === b.id) return;
+          const k = a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`;
+          if (seen.has(k)) return;
+          seen.add(k);
+          assocPairs.push([a, b]);
+        };
+        particles.forEach((from) => {
+          if (from.type !== "container") return;
+          const c = from.raw || {};
+          (c.networks || []).forEach((n) => {
+            if (n?.id) addPair(from, byId.get(`n:${n.id}`));
+          });
+          (data2.links || []).forEach((l) => {
+            if (l.type === "container_volume" && l.from === from.id && l.to) {
+              addPair(from, byId.get(l.to) || resolveVolNodeStatic(c, l.to));
+            }
+          });
+          (c.volumes || []).forEach((mv) => {
+            if (!mv?.name || String(mv.type || "volume").toLowerCase() !== "volume") return;
+            addPair(from, resolveVolNodeStatic(c, mv.name));
+          });
+          if (c.stackName) {
+            const st = (data2.stacks || []).find(
+              (s) => s.name === c.stackName && Number(s.endpointId) === Number(c.endpointId)
+            );
+            const stack = st ? byId.get(`s:${st.id}`) : null;
+            if (stack) {
+              addPair(stack, from);
+              (c.networks || []).forEach((n) => {
+                if (n?.id) addPair(stack, byId.get(`n:${n.id}`));
+              });
+              (c.volumes || []).forEach((mv) => {
+                if (!mv?.name || String(mv.type || "volume").toLowerCase() !== "volume") return;
+                addPair(stack, resolveVolNodeStatic(c, mv.name));
+              });
+            }
+          }
+        });
+      }
+      function resolveVolNodeStatic(c, nameOrId) {
+        if (!nameOrId) return null;
+        if (byId.has(nameOrId)) return byId.get(nameOrId);
+        const name = String(nameOrId).includes(":") ? String(nameOrId).split(":").slice(2).join(":") : String(nameOrId);
+        const exact = `v:${c.endpointId}:${name}`;
+        if (byId.has(exact)) return byId.get(exact);
+        for (const p of particles) {
+          if (p.type === "volume" && (p.label === name || p.raw?.name === name) && Number(p.raw?.endpointId) === Number(c.endpointId)) {
+            return p;
+          }
+        }
+        return null;
+      }
       const sim = { particles, links, byId, width, height, canvas, ctx, wrap };
       bag.state.topoSim = sim;
       const isLight = () => document.documentElement.getAttribute("data-theme") === "light";
+      const cam3Focal = () => Math.min(width, height) * 0.9;
       const project3 = (x, y, z) => {
         const c = ui.cam3;
+        const t = c.target || { x: 0, y: 0, z: 0 };
         const cy = Math.cos(c.yaw);
         const sy = Math.sin(c.yaw);
         const cp = Math.cos(c.pitch);
         const sp = Math.sin(c.pitch);
-        const x1 = x * cy - z * sy;
-        const z1 = x * sy + z * cy;
-        const y2 = y * cp - z1 * sp;
-        const z2 = y * sp + z1 * cp;
-        const dist = c.dist;
-        const persp = dist / Math.max(40, dist + z2);
+        const dx = x - t.x;
+        const dy = y - t.y;
+        const dz = z - t.z;
+        const x1 = dx * cy - dz * sy;
+        const z1 = dx * sy + dz * cy;
+        const y2 = dy * cp - z1 * sp;
+        const z2 = dy * sp + z1 * cp;
+        const focal = cam3Focal();
+        const depth = Math.max(90, c.dist + z2);
+        const persp = focal / depth;
         return {
           sx: width / 2 + x1 * persp,
           sy: height / 2 + y2 * persp,
           scale: persp,
           depth: z2
         };
+      };
+      const cameraXyToWorld = (cx, cy) => {
+        const c = ui.cam3;
+        const cp = Math.cos(c.pitch);
+        const sp = Math.sin(c.pitch);
+        const cyw = Math.cos(c.yaw);
+        const syw = Math.sin(c.yaw);
+        const dy = cy * cp;
+        const z1 = -cy * sp;
+        const dx = cx * cyw + z1 * syw;
+        const dz = -cx * syw + z1 * cyw;
+        return { x: dx, y: dy, z: dz };
+      };
+      const unproject3AtDepth = (sx, sy, z2) => {
+        const c = ui.cam3;
+        const t = c.target || { x: 0, y: 0, z: 0 };
+        const focal = cam3Focal();
+        const depth = Math.max(90, c.dist + z2);
+        const persp = focal / depth;
+        const x1 = (sx - width / 2) / persp;
+        const y2 = (sy - height / 2) / persp;
+        const cp = Math.cos(c.pitch);
+        const sp = Math.sin(c.pitch);
+        const cyw = Math.cos(c.yaw);
+        const syw = Math.sin(c.yaw);
+        const dy = y2 * cp + z2 * sp;
+        const z1 = -y2 * sp + z2 * cp;
+        const dx = x1 * cyw + z1 * syw;
+        const dz = -x1 * syw + z1 * cyw;
+        return { x: t.x + dx, y: t.y + dy, z: t.z + dz };
+      };
+      const pick3Pivot = (sx, sy) => {
+        let best = null;
+        let bestD = Infinity;
+        for (const p of particles) {
+          const pr = project3(p.x, p.y, p.z || 0);
+          const r = p.radius * Math.max(0.45, pr.scale) + 14;
+          const d = Math.hypot(pr.sx - sx, pr.sy - sy);
+          if (d < r && d < bestD) {
+            best = p;
+            bestD = d;
+          }
+        }
+        if (best) return { x: best.x, y: best.y, z: best.z || 0, lockScreen: true };
+        let near = null;
+        let nearD = Infinity;
+        for (const p of particles) {
+          const pr = project3(p.x, p.y, p.z || 0);
+          const d = Math.hypot(pr.sx - sx, pr.sy - sy);
+          if (d < nearD) {
+            nearD = d;
+            near = pr;
+          }
+        }
+        const z2 = near ? near.depth : 0;
+        const wpt = unproject3AtDepth(sx, sy, z2);
+        return { x: wpt.x, y: wpt.y, z: wpt.z, lockScreen: true };
       };
       const screenToWorld = (sx, sy) => ({
         x: (sx - ui.cam.ox) / ui.cam.k,
@@ -9029,24 +9253,52 @@ ${tip}`;
         ui.cam.ox = sx - before.x * ui.cam.k;
         ui.cam.oy = sy - before.y * ui.cam.k;
       };
-      const spring = (p1, p2, ideal) => {
+      const zoom3At = (sx, sy, deltaY) => {
+        if (!ui.cam3.target) ui.cam3.target = { x: 0, y: 0, z: 0 };
+        const pivot = pick3Pivot(sx, sy);
+        const wantX = sx;
+        const wantY = sy;
+        const minD = 180;
+        const maxD = 4500;
+        const dy = Math.max(-120, Math.min(120, deltaY));
+        const dist = ui.cam3.dist;
+        const t = Math.max(0, Math.min(1, (dist - minD) / (900 - minD)));
+        const sens = 105e-5 * (0.42 + 0.58 * t);
+        let next = dist * Math.exp(dy * sens);
+        if (next < minD + 40) next = minD + (next - minD) * 0.45;
+        if (next > maxD - 200) next = maxD - (maxD - next) * 0.45;
+        ui.cam3.dist = Math.min(maxD, Math.max(minD, next));
+        for (let i = 0; i < 6; i++) {
+          const now = project3(pivot.x, pivot.y, pivot.z);
+          const errX = wantX - now.sx;
+          const errY = wantY - now.sy;
+          if (Math.hypot(errX, errY) < 0.35) break;
+          const focal = cam3Focal();
+          const depth = Math.max(90, ui.cam3.dist + now.depth);
+          const persp = focal / depth;
+          const camDx = errX / persp;
+          const camDy = errY / persp;
+          const off = cameraXyToWorld(camDx, camDy);
+          ui.cam3.target.x -= off.x;
+          ui.cam3.target.y -= off.y;
+          ui.cam3.target.z -= off.z;
+        }
+        void pivot.lockScreen;
+      };
+      const spring = (p1, p2, ideal, strength) => {
         const dx = p2.x - p1.x;
         const dy = p2.y - p1.y;
-        const dz = (p2.z || 0) - (p1.z || 0);
-        const dist = Math.hypot(dx, dy, dz) || 1e-3;
-        const force = (dist - ideal) * PHYS.springStrength;
+        const dist = Math.hypot(dx, dy) || 1e-3;
+        const force = (dist - ideal) * strength;
         const fx = dx / dist * force;
         const fy = dy / dist * force;
-        const fz = dz / dist * force;
         if (!p1.isDragging) {
           p1.vx += fx;
           p1.vy += fy;
-          if (is3d) p1.vz += fz;
         }
         if (!p2.isDragging) {
           p2.vx -= fx;
           p2.vy -= fy;
-          if (is3d) p2.vz -= fz;
         }
       };
       const resolve = () => {
@@ -9054,80 +9306,227 @@ ${tip}`;
           const a = byId.get(l.sourceId);
           const b = byId.get(l.targetId);
           if (!a || !b) continue;
-          spring(a, b, idealLink(a, b));
+          const membership = MEMBERSHIP_KINDS.has(l.kind);
+          spring(
+            a,
+            b,
+            idealLink(a, b, l.kind, spread),
+            membership ? PHYS.membershipSpring : PHYS.springStrength
+          );
         }
+        const softR = PHYS.softRepel * spread;
+        const softR2 = softR * softR;
+        const cell = Math.max(90, softR * 0.5);
+        const grid = /* @__PURE__ */ new Map();
         for (let i = 0; i < particles.length; i++) {
-          for (let j = i + 1; j < particles.length; j++) {
-            const p1 = particles[i];
-            const p2 = particles[j];
-            const dx = p1.x - p2.x;
-            const dy = p1.y - p2.y;
-            const dz = (p1.z || 0) - (p2.z || 0);
-            const dist = Math.hypot(dx, dy, dz) || 1e-3;
-            let pad = PHYS.repelPad;
-            if (p1.type === "endpoint" || p2.type === "endpoint") pad = 48;
-            if (p1.type === "root" || p2.type === "root") pad = 56;
-            if (is3d) pad += 8;
-            const minDist = p1.radius + p2.radius + pad;
-            if (dist < minDist) {
-              const force = (minDist - dist) * 0.06;
-              const fx = dx / dist * force;
-              const fy = dy / dist * force;
-              const fz = dz / dist * force;
-              if (!p1.isDragging) {
-                p1.vx += fx;
-                p1.vy += fy;
-                if (is3d) p1.vz += fz;
-              }
-              if (!p2.isDragging) {
-                p2.vx -= fx;
-                p2.vy -= fy;
-                if (is3d) p2.vz -= fz;
+          const p = particles[i];
+          const ix = Math.floor(p.x / cell);
+          const iy = Math.floor(p.y / cell);
+          const iz = is3d ? Math.floor((p.z || 0) / cell) : 0;
+          const k = ix * 73856093 ^ iy * 19349663 ^ iz * 83492791;
+          let bucket = grid.get(k);
+          if (!bucket) {
+            bucket = [];
+            grid.set(k, bucket);
+          }
+          bucket.push(i);
+        }
+        const zRange = is3d ? [-1, 0, 1] : [0];
+        const interact = (p1, p2) => {
+          const dx = p1.x - p2.x;
+          const dy = p1.y - p2.y;
+          const dz = (p1.z || 0) - (p2.z || 0);
+          const xy2 = dx * dx + dy * dy || 1e-3;
+          if (xy2 > softR2 && (!is3d || dz * dz > softR2)) return;
+          const xy = Math.sqrt(xy2);
+          const dist = Math.sqrt(xy2 + dz * dz) || 1e-3;
+          let pad = PHYS.repelPad * spread;
+          if (p1.type === "endpoint" || p2.type === "endpoint") pad = 64 * spread;
+          if (p1.type === "root" || p2.type === "root") pad = 78 * spread;
+          if (is3d) pad += 22 * spread;
+          const minDist = p1.radius + p2.radius + pad;
+          if (dist < minDist) {
+            const force = (minDist - dist) * 0.075;
+            const fx = dx / dist * force;
+            const fy = dy / dist * force;
+            const fz = is3d ? dz / dist * force * 1.8 : 0;
+            if (!p1.isDragging) {
+              p1.vx += fx;
+              p1.vy += fy;
+              if (is3d) p1.vz += fz;
+            }
+            if (!p2.isDragging) {
+              p2.vx -= fx;
+              p2.vy -= fy;
+              if (is3d) p2.vz -= fz;
+            }
+          } else if (xy2 < softR2) {
+            const force = 0.9 * spread / xy2;
+            if (!p1.isDragging) {
+              p1.vx += dx * force;
+              p1.vy += dy * force;
+            }
+            if (!p2.isDragging) {
+              p2.vx -= dx * force;
+              p2.vy -= dy * force;
+            }
+          }
+          if (is3d && xy < softR * 0.7) {
+            let gap = dz;
+            if (Math.abs(gap) < 40 * spread) {
+              const dir = Math.sign(gap) || ((p1.h || 0) > (p2.h || 0) ? 1 : -1);
+              gap = dir * 40 * spread;
+            }
+            const zForce = (gap - dz) * 0.012;
+            if (!p1.isDragging) p1.vz += zForce;
+            if (!p2.isDragging) p2.vz -= zForce;
+          }
+        };
+        for (let i = 0; i < particles.length; i++) {
+          const p1 = particles[i];
+          const ix = Math.floor(p1.x / cell);
+          const iy = Math.floor(p1.y / cell);
+          const iz = is3d ? Math.floor((p1.z || 0) / cell) : 0;
+          for (let ox = -1; ox <= 1; ox++) {
+            for (let oy = -1; oy <= 1; oy++) {
+              for (const oz of zRange) {
+                const k = (ix + ox) * 73856093 ^ (iy + oy) * 19349663 ^ (iz + oz) * 83492791;
+                const bucket = grid.get(k);
+                if (!bucket) continue;
+                for (let b = 0; b < bucket.length; b++) {
+                  const j = bucket[b];
+                  if (j <= i) continue;
+                  interact(p1, particles[j]);
+                }
               }
             }
           }
         }
-        for (const p of particles) {
-          if (p.isDragging || p.type === "root") continue;
-          p.vx -= p.x * PHYS.centerPull;
-          p.vy -= p.y * PHYS.centerPull;
-          if (is3d) p.vz -= (p.z || 0) * PHYS.centerPull * 0.85;
-        }
+        const pull = PHYS.centerPull / Math.max(1, spread * 0.85);
+        const zMax = 520 * spread;
         for (const p of particles) {
           if (p.isDragging) continue;
           if (p.type === "root") {
             p.x *= 0.92;
             p.y *= 0.92;
-            p.z = is3d ? (p.z || 0) * 0.92 : 0;
+            p.z = 0;
             p.vx = 0;
             p.vy = 0;
             p.vz = 0;
             continue;
           }
+          p.vx -= p.x * pull;
+          p.vy -= p.y * pull;
+          if (is3d) p.vz += ((p.zHome || 0) - (p.z || 0)) * 0.035;
           p.vx *= PHYS.friction;
           p.vy *= PHYS.friction;
           p.vz *= PHYS.friction;
           p.x += p.vx;
           p.y += p.vy;
-          if (is3d) p.z = (p.z || 0) + p.vz;
-          else {
+          if (is3d) {
+            p.z = (p.z || 0) + p.vz;
+            if (p.z > zMax) p.z = zMax;
+            if (p.z < -zMax) p.z = -zMax;
+          } else {
             p.z = 0;
             p.vz = 0;
           }
         }
       };
-      const roleOf = (p) => {
+      const relatedIdsFor = (sel) => {
+        const related = /* @__PURE__ */ new Set();
+        if (!sel) return related;
+        related.add(sel);
+        links.forEach((l) => {
+          if (l.sourceId === sel) related.add(l.targetId);
+          if (l.targetId === sel) related.add(l.sourceId);
+        });
+        const data2 = bag.state.topoData || {};
+        const selPart = byId.get(sel);
+        const selType = selPart?.type || "";
+        const raw = selPart?.raw || {};
+        const addContainerRelations = (c) => {
+          if (!c?.id) return;
+          related.add(`c:${c.id}`);
+          (c.networks || []).forEach((n) => {
+            if (n?.id) related.add(`n:${n.id}`);
+          });
+          (data2.links || []).forEach((l) => {
+            if (l.type === "container_volume" && l.from === `c:${c.id}` && l.to) related.add(l.to);
+          });
+          if (c.stackName) {
+            const st = (data2.stacks || []).find(
+              (s) => s.name === c.stackName && Number(s.endpointId) === Number(c.endpointId)
+            );
+            if (st) related.add(`s:${st.id}`);
+          }
+        };
+        if (selType === "stack" || String(sel).startsWith("s:")) {
+          const stack = raw.name ? raw : (data2.stacks || []).find((s) => `s:${s.id}` === sel);
+          if (stack) {
+            (data2.containers || []).filter((c) => c.stackName === stack.name && Number(c.endpointId) === Number(stack.endpointId)).forEach(addContainerRelations);
+          }
+        } else if (selType === "container" || String(sel).startsWith("c:")) {
+          const c = raw.id ? raw : (data2.containers || []).find((x) => `c:${x.id}` === sel);
+          if (c) addContainerRelations(c);
+        } else if (selType === "network" || String(sel).startsWith("n:")) {
+          const nid = raw.id || String(sel).slice(2);
+          (data2.containers || []).filter((c) => (c.networks || []).some((n) => n.id === nid || n.name === raw.name)).forEach(addContainerRelations);
+        } else if (selType === "volume" || String(sel).startsWith("v:")) {
+          const vid = raw.id || sel;
+          (data2.links || []).filter((l) => l.type === "container_volume" && l.to === vid).forEach((l) => {
+            const cid = String(l.from || "").replace(/^c:/, "");
+            const c = (data2.containers || []).find((x) => x.id === cid);
+            if (c) addContainerRelations(c);
+          });
+        }
+        return related;
+      };
+      const roleOf = (p, relatedSet) => {
         const sel = ui.selected;
         if (!sel) return "normal";
         if (p.id === sel) return "selected";
-        const related = links.some(
-          (l) => l.sourceId === sel && l.targetId === p.id || l.targetId === sel && l.sourceId === p.id
-        );
-        return related ? "related" : "dim";
+        if (relatedSet?.has(p.id)) return "related";
+        return "dim";
       };
       const projected = /* @__PURE__ */ new Map();
-      const drawNode = (p, scr, light, labelCol, labelDim) => {
-        const role = roleOf(p);
+      const strokeAssoc = (from, to, invScale, hot, dim) => {
+        const pa = is3d ? projected.get(from.id) : null;
+        const pb = is3d ? projected.get(to.id) : null;
+        const ax = is3d ? pa?.sx : from.x;
+        const ay = is3d ? pa?.sy : from.y;
+        const bx = is3d ? pb?.sx : to.x;
+        const by = is3d ? pb?.sy : to.y;
+        if (is3d && (!pa || !pb)) return;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(bx, by);
+        if (hot) {
+          const g = ctx.createLinearGradient(ax, ay, bx, by);
+          g.addColorStop(0, from.color || "#8b5cf6");
+          g.addColorStop(1, to.color || "#8b5cf6");
+          ctx.strokeStyle = g;
+        } else {
+          ctx.strokeStyle = from.color || "#8b5cf6";
+        }
+        ctx.globalAlpha = dim ? 0.08 : hot ? 0.82 : is3d ? 0.4 : 0.48;
+        ctx.lineWidth = (hot ? 2.1 : 1.45) * (is3d ? Math.max(0.6, ((pa?.scale || 1) + (pb?.scale || 1)) / 2) : invScale);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      };
+      const drawVisibleAssocs = (invScale, relatedSet) => {
+        const sel = ui.selected;
+        ctx.setLineDash([5 * invScale, 4 * invScale]);
+        for (let i = 0; i < assocPairs.length; i++) {
+          const [a, b] = assocPairs[i];
+          const hot = !!sel && (a.id === sel || b.id === sel || relatedSet?.has(a.id) && relatedSet?.has(b.id) && relatedSet.has(sel));
+          const dim = !!sel && !hot && !(relatedSet?.has(a.id) && relatedSet?.has(b.id));
+          strokeAssoc(a, b, invScale, hot, dim);
+        }
+        ctx.setLineDash([]);
+      };
+      const drawNode = (p, scr, light, labelCol, labelDim, relatedSet) => {
+        const role = roleOf(p, relatedSet);
         const scale = is3d ? scr.scale : 1 / ui.cam.k;
         const inv = is3d ? 1 : 1 / ui.cam.k;
         let r = p.radius * (is3d ? Math.max(0.45, scr.scale) : 1);
@@ -9181,15 +9580,26 @@ ${tip}`;
         }
         ctx.globalAlpha = 1;
       };
+      let relatedCacheKey = Symbol("empty");
+      let relatedCache = /* @__PURE__ */ new Set();
+      const getRelatedSet = () => {
+        if (ui.selected === relatedCacheKey) return relatedCache;
+        relatedCacheKey = ui.selected;
+        relatedCache = relatedIdsFor(ui.selected);
+        return relatedCache;
+      };
+      let drawOrder = particles.slice();
+      let depthSortTick = 0;
+      let posSaveTick = 0;
       const draw = () => {
         ctx.clearRect(0, 0, width, height);
         const light = isLight();
         const labelCol = light ? "rgba(15,23,42,0.92)" : "rgba(226,232,240,0.92)";
         const labelDim = light ? "rgba(15,23,42,0.22)" : "rgba(226,232,240,0.18)";
-        const grid = light ? "rgba(37,99,235,0.06)" : "rgba(148,163,184,0.07)";
+        const gridCol = light ? "rgba(37,99,235,0.06)" : "rgba(148,163,184,0.07)";
         if (!is3d) {
           ctx.save();
-          ctx.strokeStyle = grid;
+          ctx.strokeStyle = gridCol;
           ctx.lineWidth = 1;
           const step = 48 * ui.cam.k;
           const ox = (ui.cam.ox % step + step) % step;
@@ -9205,27 +9615,27 @@ ${tip}`;
           }
           ctx.stroke();
           ctx.restore();
-        } else {
-          const g = ctx.createRadialGradient(width * 0.5, height * 0.45, 20, width * 0.5, height * 0.5, Math.max(width, height) * 0.55);
-          g.addColorStop(0, light ? "rgba(37,99,235,0.05)" : "rgba(59,130,246,0.07)");
-          g.addColorStop(1, "transparent");
-          ctx.fillStyle = g;
-          ctx.fillRect(0, 0, width, height);
         }
         projected.clear();
         if (is3d) {
-          particles.forEach((p) => projected.set(p.id, project3(p.x, p.y, p.z || 0)));
+          for (let i = 0; i < particles.length; i++) {
+            const p = particles[i];
+            projected.set(p.id, project3(p.x, p.y, p.z || 0));
+          }
         }
+        const relatedSet = getRelatedSet();
+        const selPart = ui.selected ? byId.get(ui.selected) : null;
         const drawLinks = (list) => {
           for (const l of list) {
+            if (MEMBERSHIP_KINDS.has(l.kind)) continue;
             const a = byId.get(l.sourceId);
             const b = byId.get(l.targetId);
             if (!a || !b) continue;
-            const pa = is3d ? projected.get(a.id) : { sx: a.x, sy: a.y };
-            const pb = is3d ? projected.get(b.id) : { sx: b.x, sy: b.y };
-            if (!pa || !pb) continue;
-            const hot = ui.selected && (a.id === ui.selected || b.id === ui.selected);
-            const dim = ui.selected && !hot;
+            const pa = is3d ? projected.get(a.id) : null;
+            const pb = is3d ? projected.get(b.id) : null;
+            if (is3d && (!pa || !pb)) continue;
+            const hot = ui.selected && (a.id === ui.selected || b.id === ui.selected || relatedSet.has(a.id) && relatedSet.has(b.id) && (a.id === ui.selected || b.id === ui.selected || selPart?.type === "stack"));
+            const dim = ui.selected && !hot && !(relatedSet.has(a.id) && relatedSet.has(b.id));
             const ax = is3d ? pa.sx : a.x;
             const ay = is3d ? pa.sy : a.y;
             const bx = is3d ? pb.sx : b.x;
@@ -9233,56 +9643,118 @@ ${tip}`;
             ctx.beginPath();
             ctx.moveTo(ax, ay);
             ctx.lineTo(bx, by);
-            const g = ctx.createLinearGradient(ax, ay, bx, by);
-            g.addColorStop(0, a.color);
-            g.addColorStop(1, b.color);
-            ctx.strokeStyle = g;
+            if (hot) {
+              const g = ctx.createLinearGradient(ax, ay, bx, by);
+              g.addColorStop(0, a.color);
+              g.addColorStop(1, b.color);
+              ctx.strokeStyle = g;
+            } else {
+              ctx.strokeStyle = a.color;
+            }
             ctx.globalAlpha = dim ? 0.08 : hot ? 0.78 : is3d ? 0.32 : 0.38;
             const inv = is3d ? 1 : 1 / ui.cam.k;
             ctx.lineWidth = (hot ? 2.2 : 1.3) * (is3d ? Math.max(0.6, ((pa.scale || 1) + (pb.scale || 1)) / 2) : inv);
-            if (l.kind === "container_network" || l.kind === "container_volume") ctx.setLineDash([4 * inv, 3 * inv]);
-            else ctx.setLineDash([]);
             ctx.stroke();
-            ctx.setLineDash([]);
             ctx.globalAlpha = 1;
           }
         };
         if (is3d) {
           drawLinks(links);
-          const ordered = [...particles].sort((a, b) => (projected.get(a.id)?.depth || 0) - (projected.get(b.id)?.depth || 0));
-          for (const p of ordered) {
-            drawNode(p, projected.get(p.id), light, labelCol, labelDim);
+          drawVisibleAssocs(1, relatedSet);
+          if (depthSortTick++ % 3 === 0) {
+            drawOrder.sort((a, b) => (projected.get(a.id)?.depth || 0) - (projected.get(b.id)?.depth || 0));
+          }
+          for (let i = 0; i < drawOrder.length; i++) {
+            const p = drawOrder[i];
+            drawNode(p, projected.get(p.id), light, labelCol, labelDim, relatedSet);
           }
         } else {
           ctx.save();
           ctx.translate(ui.cam.ox, ui.cam.oy);
           ctx.scale(ui.cam.k, ui.cam.k);
           drawLinks(links);
-          for (const p of particles) drawNode(p, null, light, labelCol, labelDim);
+          drawVisibleAssocs(1 / ui.cam.k, relatedSet);
+          for (const p of particles) drawNode(p, null, light, labelCol, labelDim, relatedSet);
           ctx.restore();
         }
-        particles.forEach((p) => ui.positions.set(p.id, { x: p.x, y: p.y, z: p.z || 0 }));
+        if (posSaveTick++ % 8 === 0 || settled) {
+          for (let i = 0; i < particles.length; i++) {
+            const p = particles[i];
+            ui.positions.set(p.id, { x: p.x, y: p.y, z: p.z || 0 });
+          }
+        }
       };
       let frames = 0;
       let settled = false;
+      let calmFrames = 0;
+      const MAX_SIM_FRAMES = Math.min(480, 220 + Math.floor(particles.length * 1.2));
+      const freezeParticles = () => {
+        for (const p of particles) {
+          p.vx = 0;
+          p.vy = 0;
+          p.vz = 0;
+        }
+      };
+      const stopSim = () => {
+        freezeParticles();
+        settled = true;
+        calmFrames = 0;
+        if (bag.state.topoRaf) {
+          cancelAnimationFrame(bag.state.topoRaf);
+          bag.state.topoRaf = 0;
+        }
+        draw();
+      };
       const tick = () => {
         bag.state.topoRaf = 0;
+        if (settled) {
+          draw();
+          return;
+        }
+        const dragging = particles.some((p) => p.isDragging);
         resolve();
-        if (is3d && settled && !particles.some((p) => p.isDragging)) {
-          ui.cam3.yaw += 22e-4;
+        const t = Math.min(1, frames / MAX_SIM_FRAMES);
+        const ease = t * t;
+        const damp = 0.94 - ease * 0.16;
+        const snap = 8e-4 + ease * 14e-4;
+        for (const p of particles) {
+          if (p.isDragging) continue;
+          p.vx *= damp;
+          p.vy *= damp;
+          p.vz *= damp;
+          if (Math.abs(p.vx) < snap) p.vx = 0;
+          if (Math.abs(p.vy) < snap) p.vy = 0;
+          if (Math.abs(p.vz) < snap) p.vz = 0;
         }
         draw();
         frames += 1;
-        if (frames === 8) bag.fitTopologyCamera();
+        if (frames === 6) bag.fitTopologyCamera();
         let energy = 0;
         for (const p of particles) energy += p.vx * p.vx + p.vy * p.vy + (p.vz || 0) * (p.vz || 0);
-        const dragging = particles.some((p) => p.isDragging);
-        settled = frames > 45 && energy < 0.02 && !dragging;
-        if (!settled || is3d) bag.state.topoRaf = requestAnimationFrame(tick);
+        if (!dragging && energy < 8e-3) calmFrames += 1;
+        else calmFrames = 0;
+        if (!dragging && (calmFrames >= 36 || frames >= MAX_SIM_FRAMES)) {
+          stopSim();
+          return;
+        }
+        bag.state.topoRaf = requestAnimationFrame(tick);
       };
-      const wake = () => {
-        if (bag.state.topoRaf) return;
+      let redrawQueued = false;
+      const wake = (opts = {}) => {
+        const { redrawOnly = false } = opts;
+        if (redrawOnly) {
+          if (redrawQueued) return;
+          redrawQueued = true;
+          requestAnimationFrame(() => {
+            redrawQueued = false;
+            draw();
+          });
+          return;
+        }
         settled = false;
+        calmFrames = 0;
+        frames = Math.min(frames, Math.floor(MAX_SIM_FRAMES * 0.35));
+        if (bag.state.topoRaf) return;
         bag.state.topoRaf = requestAnimationFrame(tick);
       };
       bag.state.topoWake = wake;
@@ -9323,12 +9795,13 @@ ${tip}`;
         const { x, y } = localXY(ev);
         const hit = hitTest(x, y);
         moved = false;
-        wake();
         if (hit) {
+          wake();
           hit.isDragging = true;
           drag = { mode: "node", id: hit.id, last: { x, y } };
           ui.selected = hit.id;
           bag.renderTopologySidePanel(nodeMap.get(hit.id) || hit);
+          draw();
         } else {
           drag = {
             mode: is3d ? "orbit" : "pan",
@@ -9341,19 +9814,21 @@ ${tip}`;
       wrap.addEventListener("pointermove", (ev) => {
         if (!drag) return;
         moved = true;
-        wake();
         if (drag.mode === "pan") {
           ui.cam.ox += ev.clientX - drag.last.x;
           ui.cam.oy += ev.clientY - drag.last.y;
           drag.last = { x: ev.clientX, y: ev.clientY };
+          wake({ redrawOnly: true });
           return;
         }
         if (drag.mode === "orbit") {
           ui.cam3.yaw += (ev.clientX - drag.last.x) * 8e-3;
           ui.cam3.pitch = Math.max(-1.2, Math.min(1.2, ui.cam3.pitch + (ev.clientY - drag.last.y) * 8e-3));
           drag.last = { x: ev.clientX, y: ev.clientY };
+          wake({ redrawOnly: true });
           return;
         }
+        wake();
         const { x, y } = localXY(ev);
         const p = byId.get(drag.id);
         if (!p) return;
@@ -9384,10 +9859,14 @@ ${tip}`;
           if (!moved && drag.id) {
             ui.selected = drag.id;
             bag.renderTopologySidePanel(nodeMap.get(drag.id) || byId.get(drag.id));
+            wake({ redrawOnly: true });
+          } else {
+            wake();
           }
         } else if ((drag?.mode === "pan" || drag?.mode === "orbit") && !moved) {
           ui.selected = null;
           bag.renderTopologySidePanel(null);
+          wake({ redrawOnly: true });
         }
         drag = null;
         wrap.classList.remove("is-panning");
@@ -9406,14 +9885,20 @@ ${tip}`;
       });
       wrap.addEventListener("wheel", (ev) => {
         ev.preventDefault();
-        wake();
-        if (is3d) {
-          const factor = ev.deltaY > 0 ? 1.12 : 0.89;
-          ui.cam3.dist = Math.min(4500, Math.max(60, ui.cam3.dist * factor));
-          return;
-        }
         const { x, y } = localXY(ev);
-        zoomAt(x, y, ev.deltaY > 0 ? 0.88 : 1.14);
+        if (is3d) {
+          let dy = ev.deltaY;
+          if (ev.deltaMode === 1) dy *= 16;
+          else if (ev.deltaMode === 2) dy *= Math.max(240, height);
+          zoom3At(x, y, dy);
+        } else {
+          let dy = ev.deltaY;
+          if (ev.deltaMode === 1) dy *= 16;
+          else if (ev.deltaMode === 2) dy *= Math.max(240, height);
+          const step = Math.max(-0.22, Math.min(0.22, dy * 14e-4));
+          zoomAt(x, y, Math.exp(step));
+        }
+        wake({ redrawOnly: true });
       }, { passive: false });
       const onResize = () => {
         const size = resize();
@@ -9421,6 +9906,7 @@ ${tip}`;
         sim.height = size.h;
         width = size.w;
         height = size.h;
+        wake({ redrawOnly: true });
       };
       window.addEventListener("resize", onResize);
       bag.state.topoResizeHandler = onResize;
