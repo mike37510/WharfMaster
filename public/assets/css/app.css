@@ -1556,6 +1556,56 @@ table.data .col-check input[type="checkbox"]:disabled {
   cursor: not-allowed;
   opacity: 0.4;
 }
+.bulk-upgrade-btn {
+  border-color: color-mix(in srgb, #f59e0b 45%, var(--border));
+  color: #b45309;
+  background: color-mix(in srgb, #f59e0b 12%, var(--bg-panel));
+}
+.bulk-upgrade-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, #f59e0b 22%, var(--bg-panel));
+}
+[data-theme="light"] .bulk-upgrade-btn {
+  color: #92400e;
+}
+.bulk-upgrade-status {
+  margin: 0 0 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+.bulk-upgrade-status-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+.bulk-upgrade-bar-wrap {
+  margin-top: 0;
+}
+.bulk-upgrade-status-detail {
+  margin-top: 8px;
+  font-size: 12px;
+  min-height: 1.2em;
+}
+.bulk-upgrade-status.is-done {
+  border-color: color-mix(in srgb, #22c55e 40%, var(--border));
+}
+.bulk-upgrade-status.is-done .progress > span {
+  background: linear-gradient(90deg, #22c55e, #16a34a);
+}
+.bulk-upgrade-status.is-error {
+  border-color: color-mix(in srgb, #ef4444 40%, var(--border));
+}
+#bulk-upgrade-status-result {
+  margin-top: 10px;
+}
+#bulk-upgrade-status-result .info-box,
+#bulk-upgrade-status-result .error-box {
+  margin: 0;
+}
 .bulk-delete-btn {
   white-space: nowrap;
 }

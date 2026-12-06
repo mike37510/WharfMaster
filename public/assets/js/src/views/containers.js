@@ -782,7 +782,8 @@ export function install() {
           ${bag.iconBtn({ title: 'Partager', icon: 'users', info: true, shareType: 'container', shareKey: name || c.Id })}
           ${bag.iconBtn({ act: 'remove', id: c.Id, title: 'Supprimer', icon: 'remove', danger: true })}
         </div>`;
-      return `<tr class="${rowCls}" data-search="${bag.esc(search)}" data-container-id="${bag.esc(c.Id)}" data-resource-name="${bag.esc(name)}">
+      const composeProject = String(c.Labels?.['com.docker.compose.project'] || '').trim();
+      return `<tr class="${rowCls}" data-search="${bag.esc(search)}" data-container-id="${bag.esc(c.Id)}" data-resource-name="${bag.esc(name)}" data-compose-project="${bag.esc(composeProject)}">
         ${all ? '' : bag.bulkSelectTd(c.Id)}
         ${all ? `<td class="muted">${bag.esc(c._nodeName || '—')}</td>` : ''}
         <td class="name-cell">
@@ -812,7 +813,7 @@ export function install() {
       ${all ? bag.pickNodeGuardHtml() : ''}
       <div class="toolbar">
         <input class="search" id="filter" type="search" placeholder="Rechercher des conteneurs…" value="${bag.esc(bag.state.filters.containers || '')}">
-        ${all ? '' : `${bag.createBtn('create-container', 'Créer un conteneur')}${bag.bulkDeleteBtnHtml()}`}
+        ${all ? '' : `${bag.createBtn('create-container', 'Créer un conteneur')}${bag.bulkDeleteBtnHtml()}${bag.bulkUpgradeBtnHtml()}`}
         <div class="spacer"></div>
         ${all ? '' : `<span class="muted" style="font-size:12px">● vert = à jour · ● orange = mise à jour dispo · cache 24 h</span>
         <button type="button" class="btn btn-sm" id="container-upd-refresh" title="Revérifier les images maintenant">Rafraîchir images</button>`}
@@ -858,6 +859,11 @@ export function install() {
         deleteOne: (id) => bag.containerAction(id, 'remove'),
         reload: () => bag.viewContainers(),
       });
+      bag.bindBulkImageUpgrade({
+        enabled: true,
+        kind: 'container',
+        reload: () => bag.viewContainers(),
+      });
       document.getElementById('container-upd-refresh')?.addEventListener('click', () => {
         bag.root.querySelectorAll('[data-cupd]').forEach((slot) => {
           slot.innerHTML = `<span class="img-upd is-loading img-upd-dot-only" title="Vérification…"><span class="img-upd-dot"></span></span>`;
@@ -895,6 +901,7 @@ export function install() {
       id,
       dotOnly: true,
     });
+    bag.markRowUpdateAvailable(slot, row.Status === 'update');
     bag.bindImageUpdateActions(slot);
   }
 

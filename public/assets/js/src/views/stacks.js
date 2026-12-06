@@ -73,6 +73,7 @@ export function install() {
           <span class="btn-ico">${bag.ico('plus')}</span><span>Créer une stack</span>
         </a>`}
         ${bag.bulkDeleteBtnHtml()}
+        ${bag.bulkUpgradeBtnHtml()}
         <div class="spacer"></div>
         <span class="muted" style="font-size:12px">● vert = à jour · ● orange = mise à jour dispo · cache 24 h</span>
         <button type="button" class="btn btn-sm" id="stack-upd-refresh" title="Revérifier les images maintenant">Rafraîchir images</button>
@@ -133,6 +134,11 @@ export function install() {
       confirmOne: () => 'Supprimer cette stack et ses conteneurs ?',
       confirmMany: (n) => `Supprimer ${n} stacks et leurs conteneurs ?`,
       deleteOne: (id) => bag.Api.deleteStack(id),
+      reload: () => bag.viewStacks(),
+    });
+    bag.bindBulkImageUpgrade({
+      enabled: true,
+      kind: 'stack',
       reload: () => bag.viewStacks(),
     });
     document.getElementById('stack-upd-refresh')?.addEventListener('click', () => {
@@ -274,6 +280,231 @@ export function install() {
     throw new Error('Action de mise à jour inconnue');
   }
 
+  /** Marque la ligne liste pour le bulk « Mettre à jour ». */
+  bag.markRowUpdateAvailable = function markRowUpdateAvailable(slotOrId, hasUpdate, idAttr) {
+    let tr = null;
+    if (slotOrId && typeof slotOrId === 'object' && slotOrId.closest) {
+      tr = slotOrId.closest('tr');
+    } else if (idAttr && slotOrId != null) {
+      const slot = bag.root?.querySelector(`[${idAttr}="${CSS.escape(String(slotOrId))}"]`);
+      tr = slot?.closest('tr') || null;
+    }
+    if (!tr) return;
+    if (hasUpdate) tr.setAttribute('data-upd-available', '1');
+    else tr.removeAttribute('data-upd-available');
+    bag.syncBulkImageUpgrade?.();
+  };
+
+  /**
+   * Bulk image upgrade for list tables (stacks / containers).
+   * Only acts on selected rows with data-upd-available="1".
+   * Containers linked to the same Compose stack are deduped.
+   */
+  bag.bindBulkImageUpgrade = function bindBulkImageUpgrade(opts) {
+    if (!opts?.enabled) {
+      bag.syncBulkImageUpgrade = null;
+      return;
+    }
+    const kind = opts.kind === 'container' ? 'container' : 'stack';
+    const table = bag.root.querySelector('table.data');
+    const btn = document.getElementById('bulk-upgrade');
+    if (!table || !btn) {
+      bag.syncBulkImageUpgrade = null;
+      return;
+    }
+
+    const labelFor = (id) => {
+      const row = table.querySelector(`input.bulk-check[value="${CSS.escape(String(id))}"]`)?.closest('tr');
+      const name = row?.querySelector('.name-cell strong')?.textContent?.trim()
+        || row?.dataset?.resourceName
+        || '';
+      return name || bag.shortId(id) || String(id);
+    };
+
+    const selectedUpdatable = () => [...table.querySelectorAll('tr[data-upd-available="1"] input.bulk-check:checked:not(:disabled)')]
+      .map((c) => c.value)
+      .filter(Boolean);
+
+    const sync = () => {
+      const ids = selectedUpdatable();
+      const n = ids.length;
+      const countEl = btn.querySelector('.bulk-upd-count');
+      if (countEl && !btn.dataset.busyProg) countEl.textContent = String(n);
+      btn.hidden = n === 0;
+      btn.disabled = n === 0 || btn.classList.contains('is-busy');
+    };
+    bag.syncBulkImageUpgrade = sync;
+
+    table.addEventListener('change', (e) => {
+      const t = e.target;
+      if (!(t instanceof HTMLInputElement)) return;
+      if (t.classList.contains('bulk-check') || t.classList.contains('bulk-check-all')) sync();
+    });
+    document.getElementById('filter')?.addEventListener('input', () => setTimeout(sync, 120));
+    bag.root.querySelector('.table-pager')?.addEventListener('click', () => setTimeout(sync, 60));
+
+    const buildJobs = async (ids) => {
+      if (kind === 'stack') {
+        return ids.map((id) => ({
+          action: 'stack',
+          id: String(id),
+          label: `stack ${labelFor(id)}`,
+        }));
+      }
+      const stacks = await bag.Api.stacks().catch(() => []);
+      const byProject = new Map(
+        (stacks || []).map((s) => [String(s.Name || '').toLowerCase(), s]),
+      );
+      const jobs = [];
+      const seenStacks = new Set();
+      for (const id of ids) {
+        const row = table.querySelector(`input.bulk-check[value="${CSS.escape(String(id))}"]`)?.closest('tr');
+        const project = String(row?.dataset?.composeProject || '').trim();
+        let stack = project ? byProject.get(project.toLowerCase()) : null;
+        if (!stack) {
+          stack = await bag.findStackForContainer(id);
+        }
+        if (stack?.Id != null) {
+          const sid = String(stack.Id);
+          if (seenStacks.has(sid)) continue;
+          seenStacks.add(sid);
+          jobs.push({
+            action: 'stack',
+            id: sid,
+            label: `stack ${stack.Name || sid}`,
+            viaContainers: true,
+          });
+          continue;
+        }
+        jobs.push({
+          action: 'container',
+          id: String(id),
+          label: `ctr ${labelFor(id)}`,
+        });
+      }
+      return jobs;
+    };
+
+    const ensureProgressPanel = () => {
+      let panel = document.getElementById('bulk-upgrade-status');
+      if (!panel) {
+        panel = document.createElement('div');
+        panel.id = 'bulk-upgrade-status';
+        panel.className = 'bulk-upgrade-status';
+        panel.hidden = true;
+        panel.innerHTML = `
+          <div class="bulk-upgrade-status-head">
+            <strong id="bulk-upgrade-status-title">Mise à jour des images…</strong>
+            <span class="mono muted" id="bulk-upgrade-status-count">0/0</span>
+          </div>
+          <div class="progress bulk-upgrade-bar-wrap"><span id="bulk-upgrade-bar" style="width:0%"></span></div>
+          <div class="muted bulk-upgrade-status-detail" id="bulk-upgrade-status-detail"></div>
+          <div id="bulk-upgrade-status-result" hidden></div>`;
+        const toolbar = bag.root.querySelector('.toolbar');
+        if (toolbar?.parentNode) toolbar.after(panel);
+        else bag.root.prepend(panel);
+      }
+      return panel;
+    };
+
+    const setProgress = (done, total, label) => {
+      const panel = ensureProgressPanel();
+      panel.hidden = false;
+      panel.classList.remove('is-done', 'is-error');
+      const title = document.getElementById('bulk-upgrade-status-title');
+      const count = document.getElementById('bulk-upgrade-status-count');
+      const bar = document.getElementById('bulk-upgrade-bar');
+      const detail = document.getElementById('bulk-upgrade-status-detail');
+      const result = document.getElementById('bulk-upgrade-status-result');
+      if (title) title.textContent = 'Mise à jour des images…';
+      if (count) count.textContent = `${done}/${total}`;
+      if (bar) bar.style.width = `${total ? Math.min(100, (done / total) * 100) : 0}%`;
+      if (detail) detail.textContent = label ? `En cours : ${label}` : '';
+      if (result) {
+        result.hidden = true;
+        result.innerHTML = '';
+      }
+    };
+
+    const finishProgress = (ok, total, errors) => {
+      const panel = ensureProgressPanel();
+      panel.hidden = false;
+      const title = document.getElementById('bulk-upgrade-status-title');
+      const count = document.getElementById('bulk-upgrade-status-count');
+      const bar = document.getElementById('bulk-upgrade-bar');
+      const detail = document.getElementById('bulk-upgrade-status-detail');
+      const result = document.getElementById('bulk-upgrade-status-result');
+      if (count) count.textContent = `${ok}/${total}`;
+      if (bar) bar.style.width = '100%';
+      if (detail) detail.textContent = '';
+      if (!result) return;
+      result.hidden = false;
+      if (errors.length) {
+        panel.classList.add('is-error');
+        panel.classList.remove('is-done');
+        if (title) title.textContent = 'Mise à jour terminée avec des erreurs';
+        const head = ok > 0
+          ? `${ok} OK, ${errors.length} échec(s) :`
+          : `Aucune mise à jour réussie — ${errors.length} échec(s) :`;
+        result.innerHTML = `<div class="error-box">${bag.esc(head)}<ul style="margin:8px 0 0;padding-left:18px">${
+          errors.slice(0, 12).map((e) => `<li>${bag.esc(e)}</li>`).join('')
+        }${errors.length > 12 ? '<li>…</li>' : ''}</ul></div>`;
+      } else {
+        panel.classList.add('is-done');
+        panel.classList.remove('is-error');
+        if (title) title.textContent = 'Mise à jour terminée';
+        const msg = ok === 1
+          ? '1 mise à jour terminée avec succès.'
+          : `${ok} mises à jour terminées avec succès.`;
+        result.innerHTML = `<div class="info-box">${bag.esc(msg)}</div>`;
+      }
+    };
+
+    bag.onBusyClick(btn, async () => {
+      const ids = selectedUpdatable();
+      if (!ids.length) return;
+      const jobs = await buildJobs(ids);
+      if (!jobs.length) return;
+      const stackJobs = jobs.filter((j) => j.action === 'stack').length;
+      const ctrJobs = jobs.filter((j) => j.action === 'container').length;
+      const parts = [];
+      if (stackJobs) parts.push(`${stackJobs} stack${stackJobs > 1 ? 's' : ''}`);
+      if (ctrJobs) parts.push(`${ctrJobs} conteneur${ctrJobs > 1 ? 's' : ''}`);
+      const msg = `Mettre à jour ${parts.join(' + ')} (${jobs.length} opération${jobs.length > 1 ? 's' : ''} séquentielle${jobs.length > 1 ? 's' : ''}) ?\nLes services concernés seront recréés.`;
+      if (!window.confirm(msg)) return;
+
+      const focus = { y: window.scrollY || window.pageYOffset || 0, id: '', name: '' };
+      const errors = [];
+      let ok = 0;
+      const countEl = btn.querySelector('.bulk-upd-count');
+      btn.dataset.busyProg = '1';
+      setProgress(0, jobs.length, jobs[0]?.label || '');
+      for (let i = 0; i < jobs.length; i++) {
+        const job = jobs[i];
+        if (countEl) countEl.textContent = `${i + 1}/${jobs.length}`;
+        setProgress(i, jobs.length, job.label);
+        try {
+          await bag.upgradeImageUpdateTarget(job.action, job.id);
+          ok += 1;
+        } catch (err) {
+          errors.push(`${job.label} — ${err?.message || err || 'échec'}`);
+        }
+        setProgress(i + 1, jobs.length, i + 1 < jobs.length ? jobs[i + 1].label : '');
+      }
+      delete btn.dataset.busyProg;
+      if (countEl) countEl.textContent = String(ok);
+      finishProgress(ok, jobs.length, errors);
+
+      // Laisse le temps de lire le message OK / erreurs
+      await new Promise((r) => setTimeout(r, errors.length ? 2200 : 1400));
+      bag.rememberListFocus(focus);
+      await opts.reload();
+      bag.restoreListFocus(focus);
+    }, { disableSiblings: false, minMs: 300 });
+
+    sync();
+  };
+
   bag.bindImageUpdateActions = function bindImageUpdateActions(scope = bag.root) {
     if (!scope) return;
     scope.querySelectorAll('[data-upd-action]').forEach((btn) => {
@@ -373,6 +604,7 @@ export function install() {
         id,
         dotOnly: true,
       });
+      bag.markRowUpdateAvailable(slot, u.Status === 'update');
     });
   }
 
@@ -441,6 +673,7 @@ export function install() {
       id,
       dotOnly: true,
     });
+    bag.markRowUpdateAvailable(slot, row.Status === 'update');
     bag.bindImageUpdateActions(slot);
   }
 

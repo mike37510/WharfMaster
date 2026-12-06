@@ -475,6 +475,14 @@ export function install() {
     </button>`;
   }
 
+  bag.bulkUpgradeBtnHtml = function bulkUpgradeBtnHtml() {
+    return `<button type="button" class="btn btn-sm bulk-upgrade-btn" id="bulk-upgrade" hidden disabled
+      title="Mettre à jour les images des lignes sélectionnées qui ont une MAJ (pastille orange)">
+      <span class="btn-ico">${bag.ico('pull')}</span>
+      <span>Mettre à jour (<span class="bulk-upd-count">0</span>)</span>
+    </button>`;
+  }
+
   /**
    * Multi-select + mass delete for list tables.
    * Continues after individual failures; optional second pass for deps (images).

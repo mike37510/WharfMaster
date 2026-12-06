@@ -4,6 +4,18 @@ Toutes les dates sont en UTC+1.
 
 ## Unreleased
 
+## [2.6.5] — 2026-12-06
+
+### Ajouté
+- Stacks / Conteneurs : **mise à jour d’images en masse** (sélection + bouton « Mettre à jour »)
+- File d’attente séquentielle avec **barre de progression**, dédup des stacks Compose, résumé OK / erreurs
+
+### Docs
+- README + DOCUMENTATION alignés sur 2.6.5
+
+### Compatibilité
+- Image / tag agent par défaut : **`wharfmaster-agent:2.6.0`** (inchangé)
+
 ## [2.6.4] — 2026-12-06
 
 ### Ajouté
