@@ -747,6 +747,7 @@ export function install() {
 
     const containerName = (c) => (c.Names && c.Names[0] ? c.Names[0].replace(/^\//, '') : bag.shortId(c.Id));
     const imageLabel = (c) => bag.containerImageLabel(c, imageIndex);
+    const ctrUpdCache = bag.readImageUpdateCache('containers') || {};
     list = bag.sortItems(list, 'containers', {
       name: containerName,
       image: imageLabel,
@@ -754,6 +755,7 @@ export function install() {
       node: (c) => c._nodeName || '',
       ports: (c) => bag.formatPorts(c.Ports || [], c._nodeId || c.EndpointId),
       created: (c) => bag.createdSortKey(c.Created),
+      upd: (c) => bag.imageUpdateSortRank((ctrUpdCache[String(c.Id)] || {}).Status),
     });
 
     const rows = list.map((c) => {
@@ -792,20 +794,20 @@ export function install() {
         </td>
         <td>${bag.badge(c.State)}</td>
         <td class="mono cell-clip cell-image" title="${bag.esc(imgLabel)}">
-          <span class="img-with-upd">
-            ${all ? '' : `<span class="img-upd-slot" data-cupd="${bag.esc(c.Id)}">
-              <span class="img-upd is-loading img-upd-dot-only" title="Vérification de l’image…"><span class="img-upd-dot"></span></span>
-            </span>`}
-            <span class="img-name">${bag.esc(imgLabel)}</span>
-          </span>
+          <span class="img-name">${bag.esc(imgLabel)}</span>
         </td>
+        ${all ? '' : `<td class="col-upd" title="Statut de mise à jour">
+          <span class="img-upd-slot" data-cupd="${bag.esc(c.Id)}">
+            <span class="img-upd is-loading img-upd-dot-only" title="Vérification de l’image…"><span class="img-upd-dot"></span></span>
+          </span>
+        </td>`}
         <td>${bag.formatPorts(c.Ports || [], c._nodeId || c.EndpointId)}</td>
         <td>${bag.formatCreated(c.Created)}</td>
         <td class="actions">${actions}</td>
       </tr>`;
     }).join('');
 
-    const colSpan = all ? 7 : 8;
+    const colSpan = all ? 7 : 9;
     bag.root.innerHTML = bag.shell('Conteneurs', `
       ${bag.pageHeader(all ? 'Conteneurs — tous les nœuds' : 'Liste des conteneurs')}
       ${partial ? `<div class="info-box" style="margin-bottom:12px">Agrégat partiel.${bag.esc(failMsg)}</div>` : ''}
@@ -826,7 +828,8 @@ export function install() {
             ${all ? bag.sortTh('Nœud', 'node', 'containers') : ''}
             ${bag.sortTh('Nom', 'name', 'containers')}
             ${bag.sortTh('État', 'state', 'containers')}
-            ${bag.sortTh('Image', 'image', 'containers')}
+            ${bag.sortTh('Image', 'image', 'containers', { title: 'Trier par nom d’image' })}
+            ${all ? '' : bag.sortTh('MAJ', 'upd', 'containers', { title: 'Trier par mise à jour (orange d’abord en croissant)' })}
             ${bag.sortTh('Ports publiés', 'ports', 'containers')}
             ${bag.sortTh('Créé', 'created', 'containers')}
             <th>Actions</th>

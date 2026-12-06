@@ -4,6 +4,17 @@ Toutes les dates sont en UTC+1.
 
 ## Unreleased
 
+## [2.6.6] — 2026-12-06
+
+### Ajouté
+- Stacks / Conteneurs : colonnes triables **Image** (nom) et **MAJ** (à mettre à jour / à jour)
+
+### Docs
+- README + DOCUMENTATION alignés sur 2.6.6
+
+### Compatibilité
+- Image / tag agent par défaut : **`wharfmaster-agent:2.6.0`** (inchangé)
+
 ## [2.6.5] — 2026-12-06
 
 ### Ajouté

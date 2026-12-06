@@ -1,6 +1,6 @@
 # WharfMaster — Documentation
 
-Guide d’utilisation de la console et de l’**API HTTP**. Version applicative : **2.6.5**.
+Guide d’utilisation de la console et de l’**API HTTP**. Version applicative : **2.6.6**.
 
 | | |
 |---|---|

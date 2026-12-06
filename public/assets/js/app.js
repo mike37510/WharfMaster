@@ -2857,7 +2857,6 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
       const paged = Number(opts.pageSize) > 0;
       const pager = paged ? bag.ensureTablePager() : null;
       const allRows = () => [...table.querySelectorAll("tr[data-search]")];
-      const allTotal = allRows().length;
       const currentPageSize = () => {
         if (!paged) return 0;
         const n = Number(bag.state.pageSize) || 0;
@@ -2869,6 +2868,7 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
         bag.state.filters[key] = input.value;
         if (resetPage && pageSize > 0) bag.state.pages[key] = 1;
         const rows = allRows();
+        const allTotal = rows.length;
         const matched = [];
         rows.forEach((tr) => {
           const ok = !q || (tr.getAttribute("data-search") || "").includes(q);
@@ -2947,6 +2947,12 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
     };
     bag.bindPagedSearch = function bindPagedSearch(key) {
       bag.bindSearch(key, { pageSize: bag.state.pageSize || 20 });
+    };
+    bag.imageUpdateSortRank = function imageUpdateSortRank(status) {
+      const st = String(status || "");
+      if (st === "update") return 0;
+      if (st === "fresh" || st === "pinned") return 1;
+      return 2;
     };
     bag.getSort = function getSort(view) {
       return bag.state.sorts[view] || { key: "name", dir: "asc" };
@@ -5621,13 +5627,15 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
       const imageIndex = bag.buildImageNameIndex(images);
       const containerName = (c) => c.Names && c.Names[0] ? c.Names[0].replace(/^\//, "") : bag.shortId(c.Id);
       const imageLabel = (c) => bag.containerImageLabel(c, imageIndex);
+      const ctrUpdCache = bag.readImageUpdateCache("containers") || {};
       list = bag.sortItems(list, "containers", {
         name: containerName,
         image: imageLabel,
         state: (c) => String(c.State || ""),
         node: (c) => c._nodeName || "",
         ports: (c) => bag.formatPorts(c.Ports || [], c._nodeId || c.EndpointId),
-        created: (c) => bag.createdSortKey(c.Created)
+        created: (c) => bag.createdSortKey(c.Created),
+        upd: (c) => bag.imageUpdateSortRank((ctrUpdCache[String(c.Id)] || {}).Status)
       });
       const rows = list.map((c) => {
         const name = containerName(c);
@@ -5667,19 +5675,19 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
         </td>
         <td>${bag.badge(c.State)}</td>
         <td class="mono cell-clip cell-image" title="${bag.esc(imgLabel)}">
-          <span class="img-with-upd">
-            ${all ? "" : `<span class="img-upd-slot" data-cupd="${bag.esc(c.Id)}">
-              <span class="img-upd is-loading img-upd-dot-only" title="V\xE9rification de l\u2019image\u2026"><span class="img-upd-dot"></span></span>
-            </span>`}
-            <span class="img-name">${bag.esc(imgLabel)}</span>
-          </span>
+          <span class="img-name">${bag.esc(imgLabel)}</span>
         </td>
+        ${all ? "" : `<td class="col-upd" title="Statut de mise \xE0 jour">
+          <span class="img-upd-slot" data-cupd="${bag.esc(c.Id)}">
+            <span class="img-upd is-loading img-upd-dot-only" title="V\xE9rification de l\u2019image\u2026"><span class="img-upd-dot"></span></span>
+          </span>
+        </td>`}
         <td>${bag.formatPorts(c.Ports || [], c._nodeId || c.EndpointId)}</td>
         <td>${bag.formatCreated(c.Created)}</td>
         <td class="actions">${actions}</td>
       </tr>`;
       }).join("");
-      const colSpan = all ? 7 : 8;
+      const colSpan = all ? 7 : 9;
       bag.root.innerHTML = bag.shell("Conteneurs", `
       ${bag.pageHeader(all ? "Conteneurs \u2014 tous les n\u0153uds" : "Liste des conteneurs")}
       ${partial ? `<div class="info-box" style="margin-bottom:12px">Agr\xE9gat partiel.${bag.esc(failMsg)}</div>` : ""}
@@ -5700,7 +5708,8 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
             ${all ? bag.sortTh("N\u0153ud", "node", "containers") : ""}
             ${bag.sortTh("Nom", "name", "containers")}
             ${bag.sortTh("\xC9tat", "state", "containers")}
-            ${bag.sortTh("Image", "image", "containers")}
+            ${bag.sortTh("Image", "image", "containers", { title: "Trier par nom d\u2019image" })}
+            ${all ? "" : bag.sortTh("MAJ", "upd", "containers", { title: "Trier par mise \xE0 jour (orange d\u2019abord en croissant)" })}
             ${bag.sortTh("Ports publi\xE9s", "ports", "containers")}
             ${bag.sortTh("Cr\xE9\xE9", "created", "containers")}
             <th>Actions</th>
@@ -10200,13 +10209,16 @@ ${tip}`;
       const stacks = await bag.Api.stacks();
       let list = stacks || [];
       const stackStatusLabel = (st) => Number(st) === 1 ? "running" : "exited";
+      const stackUpdCache = bag.readImageUpdateCache("stacks") || {};
       list = bag.sortItems(list, "stacks", {
         name: (s) => s.Name || "",
         state: (s) => stackStatusLabel(s.Status),
         owner: (s) => s.CreatedBy || "",
         node: (s) => bag.endpointLabel(s.EndpointId),
         id: (s) => Number(s.Id) || 0,
-        created: (s) => bag.createdSortKey(s.CreationDate)
+        created: (s) => bag.createdSortKey(s.CreationDate),
+        image: (s) => bag.formatImageListLabel((stackUpdCache[String(s.Id)] || {}).Images) || "",
+        upd: (s) => bag.imageUpdateSortRank((stackUpdCache[String(s.Id)] || {}).Status)
       });
       const rows = list.map((s) => {
         const node = bag.endpointLabel(s.EndpointId);
@@ -10234,10 +10246,12 @@ ${tip}`;
       <td>${bag.badge(stLabel)}</td>
       <td class="mono cell-clip cell-image" title="Images Compose">
         <span class="img-with-upd">
-          <span class="img-upd-slot" data-upd="${bag.esc(s.Id)}">
-            <span class="img-upd is-loading img-upd-dot-only" title="V\xE9rification des images\u2026"><span class="img-upd-dot"></span></span>
-          </span>
           <span class="img-name" data-upd-imgs="${bag.esc(s.Id)}">\u2026</span>
+        </span>
+      </td>
+      <td class="col-upd" title="Statut de mise \xE0 jour">
+        <span class="img-upd-slot" data-upd="${bag.esc(s.Id)}">
+          <span class="img-upd is-loading img-upd-dot-only" title="V\xE9rification des images\u2026"><span class="img-upd-dot"></span></span>
         </span>
       </td>
       <td>${bag.esc(s.CreatedBy || "")}</td>
@@ -10245,7 +10259,7 @@ ${tip}`;
       <td class="actions">${actions}</td>
     </tr>`;
       }).join("");
-      const colSpan = all ? 8 : 7;
+      const colSpan = all ? 9 : 8;
       bag.root.innerHTML = bag.shell("Stacks", `
       ${bag.pageHeader(all ? "Stacks \u2014 tous les n\u0153uds" : "Stacks")}
       ${all ? bag.pickNodeGuardHtml() : ""}
@@ -10267,7 +10281,8 @@ ${tip}`;
           ${all ? bag.sortTh("N\u0153ud", "node", "stacks") : ""}
           ${bag.sortTh("Nom", "name", "stacks")}
           ${bag.sortTh("\xC9tat", "state", "stacks")}
-          <th title="Images du registre">Image</th>
+          ${bag.sortTh("Image", "image", "stacks", { title: "Trier par nom d\u2019image" })}
+          ${bag.sortTh("MAJ", "upd", "stacks", { title: "Trier par mise \xE0 jour (orange d\u2019abord en croissant)" })}
           ${bag.sortTh("Cr\xE9\xE9 par", "owner", "stacks")}
           ${bag.sortTh("Cr\xE9\xE9", "created", "stacks")}
           <th>Actions</th>

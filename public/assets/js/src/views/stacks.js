@@ -17,6 +17,7 @@ export function install() {
     const stacks = await bag.Api.stacks();
     let list = stacks || [];
     const stackStatusLabel = (st) => (Number(st) === 1 ? 'running' : 'exited');
+    const stackUpdCache = bag.readImageUpdateCache('stacks') || {};
     list = bag.sortItems(list, 'stacks', {
       name: (s) => s.Name || '',
       state: (s) => stackStatusLabel(s.Status),
@@ -24,6 +25,8 @@ export function install() {
       node: (s) => bag.endpointLabel(s.EndpointId),
       id: (s) => Number(s.Id) || 0,
       created: (s) => bag.createdSortKey(s.CreationDate),
+      image: (s) => bag.formatImageListLabel((stackUpdCache[String(s.Id)] || {}).Images) || '',
+      upd: (s) => bag.imageUpdateSortRank((stackUpdCache[String(s.Id)] || {}).Status),
     });
     const rows = list.map((s) => {
       const node = bag.endpointLabel(s.EndpointId);
@@ -52,10 +55,12 @@ export function install() {
       <td>${bag.badge(stLabel)}</td>
       <td class="mono cell-clip cell-image" title="Images Compose">
         <span class="img-with-upd">
-          <span class="img-upd-slot" data-upd="${bag.esc(s.Id)}">
-            <span class="img-upd is-loading img-upd-dot-only" title="Vérification des images…"><span class="img-upd-dot"></span></span>
-          </span>
           <span class="img-name" data-upd-imgs="${bag.esc(s.Id)}">…</span>
+        </span>
+      </td>
+      <td class="col-upd" title="Statut de mise à jour">
+        <span class="img-upd-slot" data-upd="${bag.esc(s.Id)}">
+          <span class="img-upd is-loading img-upd-dot-only" title="Vérification des images…"><span class="img-upd-dot"></span></span>
         </span>
       </td>
       <td>${bag.esc(s.CreatedBy || '')}</td>
@@ -63,7 +68,7 @@ export function install() {
       <td class="actions">${actions}</td>
     </tr>`;
     }).join('');
-    const colSpan = all ? 8 : 7;
+    const colSpan = all ? 9 : 8;
     bag.root.innerHTML = bag.shell('Stacks', `
       ${bag.pageHeader(all ? 'Stacks — tous les nœuds' : 'Stacks')}
       ${all ? bag.pickNodeGuardHtml() : ''}
@@ -85,7 +90,8 @@ export function install() {
           ${all ? bag.sortTh('Nœud', 'node', 'stacks') : ''}
           ${bag.sortTh('Nom', 'name', 'stacks')}
           ${bag.sortTh('État', 'state', 'stacks')}
-          <th title="Images du registre">Image</th>
+          ${bag.sortTh('Image', 'image', 'stacks', { title: 'Trier par nom d’image' })}
+          ${bag.sortTh('MAJ', 'upd', 'stacks', { title: 'Trier par mise à jour (orange d’abord en croissant)' })}
           ${bag.sortTh('Créé par', 'owner', 'stacks')}
           ${bag.sortTh('Créé', 'created', 'stacks')}
           <th>Actions</th>

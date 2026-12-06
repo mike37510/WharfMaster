@@ -1539,6 +1539,12 @@ table.data th.sortable .sort-ind {
   margin-left: 4px;
   opacity: 0.85;
 }
+table.data .col-upd {
+  width: 52px;
+  text-align: center;
+  vertical-align: middle;
+  white-space: nowrap;
+}
 table.data .col-check {
   width: 36px;
   text-align: center;

@@ -675,7 +675,6 @@ export function install() {
     const paged = Number(opts.pageSize) > 0;
     const pager = paged ? bag.ensureTablePager() : null;
     const allRows = () => [...table.querySelectorAll('tr[data-search]')];
-    const allTotal = allRows().length;
     const currentPageSize = () => {
       if (!paged) return 0;
       const n = Number(bag.state.pageSize) || 0;
@@ -689,6 +688,7 @@ export function install() {
       if (resetPage && pageSize > 0) bag.state.pages[key] = 1;
 
       const rows = allRows();
+      const allTotal = rows.length;
       const matched = [];
       rows.forEach((tr) => {
         const ok = !q || (tr.getAttribute('data-search') || '').includes(q);
@@ -772,6 +772,14 @@ export function install() {
   bag.bindPagedSearch = function bindPagedSearch(key) {
     bag.bindSearch(key, { pageSize: bag.state.pageSize || 20 });
   }
+
+  /** Rang de tri MAJ image : 0 = à mettre à jour, 1 = à jour, 2 = inconnu. */
+  bag.imageUpdateSortRank = function imageUpdateSortRank(status) {
+    const st = String(status || '');
+    if (st === 'update') return 0;
+    if (st === 'fresh' || st === 'pinned') return 1;
+    return 2;
+  };
 
   bag.getSort = function getSort(view) {
     return bag.state.sorts[view] || { key: 'name', dir: 'asc' };
