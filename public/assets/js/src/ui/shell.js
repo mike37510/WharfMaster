@@ -100,7 +100,7 @@ export function install() {
           ['Déplier', 'Double-clic (ou panneau latéral) pour ouvrir / fermer un nœud.'],
           ['Navigation', 'Glisser pour déplacer, molette pour zoomer.'],
         ],
-        tips: ['Scope personnel force le filtre même pour un admin.', 'Les conteneurs hors stack apparaissent sous leurs réseaux.'],
+        tips: ['Scope personnel (admin) force le filtre même pour un admin.', 'Les conteneurs hors stack apparaissent sous leurs réseaux.'],
       },
       stacks: {
         title: 'Aide stacks Compose',
@@ -367,7 +367,6 @@ export function install() {
           <div class="sidebar-bottom">
             <nav class="nav">
               <a href="#docs" class="${bag.state.route === 'docs' ? 'active' : ''}" title="Documentation" aria-label="Documentation"><span class="nav-ico">${bag.ico('docs')}</span><span class="nav-label">Documentation</span></a>
-              <a href="#logout" title="Déconnexion" aria-label="Déconnexion"><span class="nav-ico">${bag.ico('logout')}</span><span class="nav-label">Déconnexion</span></a>
             </nav>
             <div class="engine-pill" title="${bag.esc((allMode ? 'Tous les nœuds' : engine) + ' · ' + nodeKind + ' · ' + nodeLabel)}">
               <span class="dot ${epOnline ? '' : 'off'}"></span>
@@ -403,9 +402,28 @@ export function install() {
                   <div class="notif-panel-body" id="notif-list">${bag.renderAlertList()}</div>
                 </div>
               </div>
-              <a href="#profile" class="user-chip${bag.state.route === 'profile' ? ' is-active' : ''}" title="Profil · ${bag.esc(username)}" aria-label="Profil">
-                <span class="avatar">${bag.esc(initial)}</span>
-              </a>
+              <div class="user-menu-wrap">
+                <button type="button" class="user-chip${bag.state.route === 'profile' ? ' is-active' : ''}" id="user-menu-btn" title="Compte · ${bag.esc(username)}" aria-label="Menu compte" aria-expanded="false" aria-haspopup="true" aria-controls="user-menu-panel">
+                  <span class="avatar">${bag.esc(initial)}</span>
+                </button>
+                <div class="user-menu-panel" id="user-menu-panel" hidden role="menu" aria-label="Compte">
+                  <div class="user-menu-head">
+                    <span class="avatar avatar-sm">${bag.esc(initial)}</span>
+                    <div class="user-menu-meta">
+                      <strong>${bag.esc(username)}</strong>
+                      <span class="muted">${Number(bag.state.user?.Role) === 1 ? 'Administrateur' : 'Utilisateur'}</span>
+                    </div>
+                  </div>
+                  <a href="#profile" class="user-menu-item" role="menuitem" data-user-menu-close>
+                    <span class="user-menu-ico">${bag.ico('users')}</span>
+                    <span>Profil</span>
+                  </a>
+                  <a href="#logout" class="user-menu-item user-menu-item-danger" role="menuitem" data-user-menu-close>
+                    <span class="user-menu-ico">${bag.ico('logout')}</span>
+                    <span>Déconnexion</span>
+                  </a>
+                </div>
+              </div>
             </div>
           </header>
           <div class="content">${hidePageHeader ? bodyHtml : bodyHtml}</div>
@@ -1601,6 +1619,47 @@ export function install() {
     });
   }
 
+  bag.closeUserMenu = function closeUserMenu() {
+    const btn = document.getElementById('user-menu-btn');
+    const panel = document.getElementById('user-menu-panel');
+    if (panel) panel.hidden = true;
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+  };
+
+  bag.bindUserMenu = function bindUserMenu() {
+    const btn = document.getElementById('user-menu-btn');
+    const panel = document.getElementById('user-menu-panel');
+    if (!btn || !panel) return;
+
+    btn.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const open = panel.hasAttribute('hidden');
+      // Fermer les notifs si ouvertes
+      const notif = document.getElementById('notif-panel');
+      const bell = document.getElementById('notif-bell');
+      if (notif) notif.hidden = true;
+      if (bell) bell.setAttribute('aria-expanded', 'false');
+      panel.hidden = !open;
+      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    };
+
+    panel.querySelectorAll('[data-user-menu-close]').forEach((el) => {
+      el.addEventListener('click', () => bag.closeUserMenu());
+    });
+
+    if (!bag._userMenuDocBound) {
+      bag._userMenuDocBound = true;
+      document.addEventListener('click', (e) => {
+        if (e.target.closest?.('.user-menu-wrap')) return;
+        bag.closeUserMenu();
+      });
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') bag.closeUserMenu();
+      });
+    }
+  };
+
   bag.bindAlertUi = function bindAlertUi() {
     const bell = document.getElementById('notif-bell');
     const panel = document.getElementById('notif-panel');
@@ -1609,6 +1668,7 @@ export function install() {
 
     bell.onclick = (e) => {
       e.stopPropagation();
+      bag.closeUserMenu?.();
       const open = panel.hasAttribute('hidden');
       panel.hidden = !open;
       bell.setAttribute('aria-expanded', open ? 'true' : 'false');

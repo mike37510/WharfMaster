@@ -1225,6 +1225,7 @@
         bag.root.innerHTML = bag.shell("Erreur", `${bag.pageHeader("Erreur", false)}<div class="error-box">${bag.esc(err.message)}</div>`);
       }
       bag.bindAlertUi();
+      bag.bindUserMenu?.();
       bag.ensureAlertPolling();
       bag.refreshAlerts();
       bag.bindPageHelp?.();
@@ -2354,7 +2355,7 @@
             ["D\xE9plier", "Double-clic (ou panneau lat\xE9ral) pour ouvrir / fermer un n\u0153ud."],
             ["Navigation", "Glisser pour d\xE9placer, molette pour zoomer."]
           ],
-          tips: ["Scope personnel force le filtre m\xEAme pour un admin.", "Les conteneurs hors stack apparaissent sous leurs r\xE9seaux."]
+          tips: ["Scope personnel (admin) force le filtre m\xEAme pour un admin.", "Les conteneurs hors stack apparaissent sous leurs r\xE9seaux."]
         },
         stacks: {
           title: "Aide stacks Compose",
@@ -2598,7 +2599,6 @@
           <div class="sidebar-bottom">
             <nav class="nav">
               <a href="#docs" class="${bag.state.route === "docs" ? "active" : ""}" title="Documentation" aria-label="Documentation"><span class="nav-ico">${bag.ico("docs")}</span><span class="nav-label">Documentation</span></a>
-              <a href="#logout" title="D\xE9connexion" aria-label="D\xE9connexion"><span class="nav-ico">${bag.ico("logout")}</span><span class="nav-label">D\xE9connexion</span></a>
             </nav>
             <div class="engine-pill" title="${bag.esc((allMode ? "Tous les n\u0153uds" : engine) + " \xB7 " + nodeKind + " \xB7 " + nodeLabel)}">
               <span class="dot ${epOnline ? "" : "off"}"></span>
@@ -2634,9 +2634,28 @@
                   <div class="notif-panel-body" id="notif-list">${bag.renderAlertList()}</div>
                 </div>
               </div>
-              <a href="#profile" class="user-chip${bag.state.route === "profile" ? " is-active" : ""}" title="Profil \xB7 ${bag.esc(username)}" aria-label="Profil">
-                <span class="avatar">${bag.esc(initial)}</span>
-              </a>
+              <div class="user-menu-wrap">
+                <button type="button" class="user-chip${bag.state.route === "profile" ? " is-active" : ""}" id="user-menu-btn" title="Compte \xB7 ${bag.esc(username)}" aria-label="Menu compte" aria-expanded="false" aria-haspopup="true" aria-controls="user-menu-panel">
+                  <span class="avatar">${bag.esc(initial)}</span>
+                </button>
+                <div class="user-menu-panel" id="user-menu-panel" hidden role="menu" aria-label="Compte">
+                  <div class="user-menu-head">
+                    <span class="avatar avatar-sm">${bag.esc(initial)}</span>
+                    <div class="user-menu-meta">
+                      <strong>${bag.esc(username)}</strong>
+                      <span class="muted">${Number(bag.state.user?.Role) === 1 ? "Administrateur" : "Utilisateur"}</span>
+                    </div>
+                  </div>
+                  <a href="#profile" class="user-menu-item" role="menuitem" data-user-menu-close>
+                    <span class="user-menu-ico">${bag.ico("users")}</span>
+                    <span>Profil</span>
+                  </a>
+                  <a href="#logout" class="user-menu-item user-menu-item-danger" role="menuitem" data-user-menu-close>
+                    <span class="user-menu-ico">${bag.ico("logout")}</span>
+                    <span>D\xE9connexion</span>
+                  </a>
+                </div>
+              </div>
             </div>
           </header>
           <div class="content">${hidePageHeader ? bodyHtml : bodyHtml}</div>
@@ -3704,6 +3723,41 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
         };
       });
     };
+    bag.closeUserMenu = function closeUserMenu() {
+      const btn = document.getElementById("user-menu-btn");
+      const panel = document.getElementById("user-menu-panel");
+      if (panel) panel.hidden = true;
+      if (btn) btn.setAttribute("aria-expanded", "false");
+    };
+    bag.bindUserMenu = function bindUserMenu() {
+      const btn = document.getElementById("user-menu-btn");
+      const panel = document.getElementById("user-menu-panel");
+      if (!btn || !panel) return;
+      btn.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const open = panel.hasAttribute("hidden");
+        const notif = document.getElementById("notif-panel");
+        const bell = document.getElementById("notif-bell");
+        if (notif) notif.hidden = true;
+        if (bell) bell.setAttribute("aria-expanded", "false");
+        panel.hidden = !open;
+        btn.setAttribute("aria-expanded", open ? "true" : "false");
+      };
+      panel.querySelectorAll("[data-user-menu-close]").forEach((el) => {
+        el.addEventListener("click", () => bag.closeUserMenu());
+      });
+      if (!bag._userMenuDocBound) {
+        bag._userMenuDocBound = true;
+        document.addEventListener("click", (e) => {
+          if (e.target.closest?.(".user-menu-wrap")) return;
+          bag.closeUserMenu();
+        });
+        document.addEventListener("keydown", (e) => {
+          if (e.key === "Escape") bag.closeUserMenu();
+        });
+      }
+    };
     bag.bindAlertUi = function bindAlertUi() {
       const bell = document.getElementById("notif-bell");
       const panel = document.getElementById("notif-panel");
@@ -3711,6 +3765,7 @@ ${errors.slice(0, 10).join("\n")}${errors.length > 10 ? "\n\u2026" : ""}`
       if (!bell || !panel) return;
       bell.onclick = (e) => {
         e.stopPropagation();
+        bag.closeUserMenu?.();
         const open = panel.hasAttribute("hidden");
         panel.hidden = !open;
         bell.setAttribute("aria-expanded", open ? "true" : "false");
@@ -8297,6 +8352,8 @@ ${tip}`;
         scopeMine: false,
         selected: null,
         cam: { ox: 0, oy: 0, k: 1 },
+        cam3: { yaw: 0.55, pitch: 0.42, dist: 780 },
+        viewMode: "2d",
         positions: /* @__PURE__ */ new Map(),
         filters: {
           stacks: true,
@@ -8318,6 +8375,8 @@ ${tip}`;
       };
     }
     if (typeof bag.state.topoUi.query !== "string") bag.state.topoUi.query = "";
+    if (!bag.state.topoUi.cam3) bag.state.topoUi.cam3 = { yaw: 0.55, pitch: 0.42, dist: 780 };
+    if (bag.state.topoUi.viewMode !== "3d") bag.state.topoUi.viewMode = bag.state.topoUi.viewMode || "2d";
     const PHYS = {
       springStrength: 0.06,
       friction: 0.86,
@@ -8344,14 +8403,20 @@ ${tip}`;
     };
     bag.viewTopology = async function viewTopology() {
       const ui = bag.state.topoUi;
+      const isAdmin = !!bag.isGlobalAdmin?.();
+      if (!isAdmin) ui.scopeMine = false;
       bag.stopTopologySim?.();
       bag.root.innerHTML = bag.shell("Topologie", `
       ${bag.pageHeader("Topologie infra")}
       <p class="muted" style="margin:0 0 12px">
-        Graphe force (API <code>/api/topology</code>) \u2014 clic s\xE9lection, double-clic d\xE9plier, molette zoom, fond pan, drag n\u0153ud.
+        Graphe force (API <code>/api/topology</code>) \u2014 modes <strong>2D</strong> / <strong>3D</strong>, filtres, double-clic pour d\xE9plier.
       </p>
       <div class="topo-global-toolbar">
-        <label class="topo-check"><input type="checkbox" id="topo-scope-mine" ${ui.scopeMine ? "checked" : ""}> Scope personnel</label>
+        <div class="topo-view-switch" role="group" aria-label="Mode d\u2019affichage">
+          <button type="button" class="topo-view-btn ${ui.viewMode !== "3d" ? "is-active" : ""}" data-topo-view="2d" aria-pressed="${ui.viewMode !== "3d"}">2D</button>
+          <button type="button" class="topo-view-btn ${ui.viewMode === "3d" ? "is-active" : ""}" data-topo-view="3d" aria-pressed="${ui.viewMode === "3d"}">3D</button>
+        </div>
+        ${isAdmin ? `<label class="topo-check"><input type="checkbox" id="topo-scope-mine" ${ui.scopeMine ? "checked" : ""}> Scope personnel</label>` : ""}
         <label class="topo-check"><input type="checkbox" id="topo-stopped" ${ui.includeStopped ? "checked" : ""}> Inclure arr\xEAt\xE9s</label>
         <button type="button" class="btn btn-sm" id="topo-expand-all">Tout d\xE9plier</button>
         <button type="button" class="btn btn-sm" id="topo-collapse">Replier</button>
@@ -8386,7 +8451,7 @@ ${tip}`;
       document.getElementById("refresh")?.addEventListener("click", () => bag.viewTopology());
       bag.bindPageHelp?.();
       const load = async () => {
-        ui.scopeMine = !!document.getElementById("topo-scope-mine")?.checked;
+        ui.scopeMine = isAdmin && !!document.getElementById("topo-scope-mine")?.checked;
         ui.includeStopped = !!document.getElementById("topo-stopped")?.checked;
         const stage = document.getElementById("topo-stage");
         const meta = document.getElementById("topo-meta");
@@ -8421,6 +8486,21 @@ ${tip}`;
       });
       document.getElementById("topo-fit")?.addEventListener("click", () => {
         bag.fitTopologyCamera?.();
+        bag.state.topoWake?.();
+      });
+      document.querySelectorAll("[data-topo-view]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const mode = btn.getAttribute("data-topo-view") === "3d" ? "3d" : "2d";
+          if (ui.viewMode === mode) return;
+          ui.viewMode = mode;
+          document.querySelectorAll("[data-topo-view]").forEach((b) => {
+            const on = b.getAttribute("data-topo-view") === mode;
+            b.classList.toggle("is-active", on);
+            b.setAttribute("aria-pressed", on ? "true" : "false");
+          });
+          const d = bag.state.topoData;
+          if (d) bag.renderTopologyGraph(d);
+        });
       });
       const applyLocalFilters = () => {
         const d = bag.state.topoData;
@@ -8819,6 +8899,16 @@ ${tip}`;
       const ui = bag.state.topoUi;
       const sim = bag.state.topoSim;
       if (!sim?.particles?.length) return;
+      if (ui.viewMode === "3d") {
+        let maxR = 80;
+        sim.particles.forEach((p) => {
+          maxR = Math.max(maxR, Math.hypot(p.x, p.y, p.z || 0));
+        });
+        ui.cam3.dist = Math.min(2800, Math.max(220, maxR * 2.35));
+        ui.cam3.yaw = 0.55;
+        ui.cam3.pitch = 0.42;
+        return;
+      }
       let minX = Infinity;
       let maxX = -Infinity;
       let minY = Infinity;
@@ -8832,7 +8922,7 @@ ${tip}`;
       const pad = 80;
       const gw = Math.max(40, maxX - minX + pad * 2);
       const gh = Math.max(40, maxY - minY + pad * 2);
-      const k = Math.min(2.2, Math.max(0.35, Math.min(sim.width / gw, sim.height / gh) * 0.92));
+      const k = Math.min(6, Math.max(0.15, Math.min(sim.width / gw, sim.height / gh) * 0.92));
       ui.cam.k = k;
       ui.cam.ox = sim.width / 2 - (minX + maxX) / 2 * k;
       ui.cam.oy = sim.height / 2 - (minY + maxY) / 2 * k;
@@ -8845,10 +8935,11 @@ ${tip}`;
       const model = bag.buildTopologyGraphModel(data);
       const { nodes, edges } = model;
       const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+      const is3d = ui.viewMode === "3d";
       stage.innerHTML = `
-      <div class="topo-canvas-wrap" id="topo-canvas-wrap">
+      <div class="topo-canvas-wrap ${is3d ? "is-3d" : ""}" id="topo-canvas-wrap">
         <canvas class="topo-neural-canvas" id="topo-canvas"></canvas>
-        <div class="topo-neural-hint muted">molette zoom \xB7 fond pan \xB7 drag n\u0153ud \xB7 double-clic d\xE9plier</div>
+        <div class="topo-neural-hint muted">${is3d ? "glisser oriente \xB7 molette zoom \xB7 drag n\u0153ud \xB7 double-clic d\xE9plier" : "molette zoom \xB7 fond pan \xB7 drag n\u0153ud \xB7 double-clic d\xE9plier"}</div>
       </div>`;
       const wrap = stage.querySelector("#topo-canvas-wrap");
       const canvas = stage.querySelector("#topo-canvas");
@@ -8871,9 +8962,18 @@ ${tip}`;
         ui.cam.ox = width / 2;
         ui.cam.oy = height / 2;
       }
+      const depthFor = (type) => {
+        if (type === "root") return 0;
+        if (type === "endpoint") return 18;
+        if (type === "folder") return 36;
+        if (type === "stack" || type === "network" || type === "volume") return 70;
+        return 110;
+      };
       const seeded = seedPositions(nodes, edges, width, height, ui.positions);
       const particles = nodes.map((n) => {
         const s = seeded.get(n.id) || { x: 0, y: 0 };
+        const prev = ui.positions.get(n.id);
+        const z0 = prev?.z != null ? prev.z : is3d ? (Math.random() - 0.5) * 40 + depthFor(n.type) * (Math.random() > 0.5 ? 1 : -0.4) : 0;
         return {
           id: n.id,
           type: n.type,
@@ -8888,8 +8988,10 @@ ${tip}`;
           radius: TYPE_R[n.type] || 10,
           x: s.x,
           y: s.y,
+          z: is3d ? z0 : 0,
           vx: 0,
           vy: 0,
+          vz: 0,
           isDragging: false
         };
       });
@@ -8898,30 +9000,53 @@ ${tip}`;
       const sim = { particles, links, byId, width, height, canvas, ctx, wrap };
       bag.state.topoSim = sim;
       const isLight = () => document.documentElement.getAttribute("data-theme") === "light";
+      const project3 = (x, y, z) => {
+        const c = ui.cam3;
+        const cy = Math.cos(c.yaw);
+        const sy = Math.sin(c.yaw);
+        const cp = Math.cos(c.pitch);
+        const sp = Math.sin(c.pitch);
+        const x1 = x * cy - z * sy;
+        const z1 = x * sy + z * cy;
+        const y2 = y * cp - z1 * sp;
+        const z2 = y * sp + z1 * cp;
+        const dist = c.dist;
+        const persp = dist / Math.max(40, dist + z2);
+        return {
+          sx: width / 2 + x1 * persp,
+          sy: height / 2 + y2 * persp,
+          scale: persp,
+          depth: z2
+        };
+      };
       const screenToWorld = (sx, sy) => ({
         x: (sx - ui.cam.ox) / ui.cam.k,
         y: (sy - ui.cam.oy) / ui.cam.k
       });
       const zoomAt = (sx, sy, factor) => {
         const before = screenToWorld(sx, sy);
-        ui.cam.k = Math.min(2.6, Math.max(0.3, ui.cam.k * factor));
+        ui.cam.k = Math.min(12, Math.max(0.08, ui.cam.k * factor));
         ui.cam.ox = sx - before.x * ui.cam.k;
         ui.cam.oy = sy - before.y * ui.cam.k;
       };
       const spring = (p1, p2, ideal) => {
         const dx = p2.x - p1.x;
         const dy = p2.y - p1.y;
-        const dist = Math.hypot(dx, dy) || 1e-3;
+        const dz = (p2.z || 0) - (p1.z || 0);
+        const dist = Math.hypot(dx, dy, dz) || 1e-3;
         const force = (dist - ideal) * PHYS.springStrength;
         const fx = dx / dist * force;
         const fy = dy / dist * force;
+        const fz = dz / dist * force;
         if (!p1.isDragging) {
           p1.vx += fx;
           p1.vy += fy;
+          if (is3d) p1.vz += fz;
         }
         if (!p2.isDragging) {
           p2.vx -= fx;
           p2.vy -= fy;
+          if (is3d) p2.vz -= fz;
         }
       };
       const resolve = () => {
@@ -8937,22 +9062,27 @@ ${tip}`;
             const p2 = particles[j];
             const dx = p1.x - p2.x;
             const dy = p1.y - p2.y;
-            const dist = Math.hypot(dx, dy) || 1e-3;
+            const dz = (p1.z || 0) - (p2.z || 0);
+            const dist = Math.hypot(dx, dy, dz) || 1e-3;
             let pad = PHYS.repelPad;
             if (p1.type === "endpoint" || p2.type === "endpoint") pad = 48;
             if (p1.type === "root" || p2.type === "root") pad = 56;
+            if (is3d) pad += 8;
             const minDist = p1.radius + p2.radius + pad;
             if (dist < minDist) {
               const force = (minDist - dist) * 0.06;
               const fx = dx / dist * force;
               const fy = dy / dist * force;
+              const fz = dz / dist * force;
               if (!p1.isDragging) {
                 p1.vx += fx;
                 p1.vy += fy;
+                if (is3d) p1.vz += fz;
               }
               if (!p2.isDragging) {
                 p2.vx -= fx;
                 p2.vy -= fy;
+                if (is3d) p2.vz -= fz;
               }
             }
           }
@@ -8961,20 +9091,29 @@ ${tip}`;
           if (p.isDragging || p.type === "root") continue;
           p.vx -= p.x * PHYS.centerPull;
           p.vy -= p.y * PHYS.centerPull;
+          if (is3d) p.vz -= (p.z || 0) * PHYS.centerPull * 0.85;
         }
         for (const p of particles) {
           if (p.isDragging) continue;
           if (p.type === "root") {
             p.x *= 0.92;
             p.y *= 0.92;
+            p.z = is3d ? (p.z || 0) * 0.92 : 0;
             p.vx = 0;
             p.vy = 0;
+            p.vz = 0;
             continue;
           }
           p.vx *= PHYS.friction;
           p.vy *= PHYS.friction;
+          p.vz *= PHYS.friction;
           p.x += p.vx;
           p.y += p.vy;
+          if (is3d) p.z = (p.z || 0) + p.vz;
+          else {
+            p.z = 0;
+            p.vz = 0;
+          }
         }
       };
       const roleOf = (p) => {
@@ -8986,120 +9125,160 @@ ${tip}`;
         );
         return related ? "related" : "dim";
       };
+      const projected = /* @__PURE__ */ new Map();
+      const drawNode = (p, scr, light, labelCol, labelDim) => {
+        const role = roleOf(p);
+        const scale = is3d ? scr.scale : 1 / ui.cam.k;
+        const inv = is3d ? 1 : 1 / ui.cam.k;
+        let r = p.radius * (is3d ? Math.max(0.45, scr.scale) : 1);
+        let alpha = 1;
+        if (role === "selected") r *= 1.25;
+        if (role === "dim") alpha = 0.2;
+        const x = is3d ? scr.sx : p.x;
+        const y = is3d ? scr.sy : p.y;
+        void scale;
+        ctx.globalAlpha = alpha;
+        ctx.beginPath();
+        ctx.arc(x, y, r + 6 * (is3d ? 1 : inv), 0, Math.PI * 2);
+        ctx.fillStyle = p.color;
+        ctx.globalAlpha = alpha * (role === "dim" ? 0.08 : 0.18);
+        ctx.fill();
+        ctx.globalAlpha = alpha;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fillStyle = p.color;
+        ctx.fill();
+        if (role === "selected") {
+          ctx.strokeStyle = light ? "#0f172a" : "#f8fafc";
+          ctx.lineWidth = is3d ? 2 : 2.2 * inv;
+          ctx.stroke();
+        } else if (role === "related") {
+          ctx.strokeStyle = light ? "rgba(15,23,42,0.55)" : "rgba(248,250,252,0.65)";
+          ctx.lineWidth = is3d ? 1.4 : 1.5 * inv;
+          ctx.stroke();
+        } else if (p.status === 2) {
+          ctx.strokeStyle = "#94a3b8";
+          ctx.lineWidth = is3d ? 1.2 : 1.4 * inv;
+          ctx.stroke();
+        }
+        ctx.fillStyle = light ? "#ffffff" : "#f8fafc";
+        ctx.beginPath();
+        ctx.arc(x, y, Math.max(is3d ? 2 : 2 * inv, r * 0.28), 0, Math.PI * 2);
+        ctx.fill();
+        const maxLen = p.type === "root" || p.type === "endpoint" ? 28 : 22;
+        const short = p.label.length > maxLen ? `${p.label.slice(0, maxLen - 1)}\u2026` : p.label;
+        const fontPx = is3d ? p.type === "root" || p.type === "endpoint" ? 13 : 11.5 : (p.type === "root" || p.type === "endpoint" ? 13 : 11.5) * inv;
+        ctx.font = `${p.type === "root" || p.type === "endpoint" ? 650 : 500} ${fontPx}px system-ui, sans-serif`;
+        ctx.fillStyle = role === "dim" ? labelDim : labelCol;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(short, x, y + r + (is3d ? 12 : 12 * inv));
+        if (p.expandable) {
+          ctx.font = `500 ${is3d ? 10 : 10 * inv}px system-ui, sans-serif`;
+          ctx.fillStyle = role === "dim" ? labelDim : light ? "rgba(100,116,139,0.9)" : "rgba(148,163,184,0.9)";
+          const mark = ui.expanded.has(p.id) ? "\u25BE" : "\u25B8";
+          ctx.fillText(`${mark} ${p.childCount}`, x, y + r + (is3d ? 24 : 24 * inv));
+        }
+        ctx.globalAlpha = 1;
+      };
       const draw = () => {
         ctx.clearRect(0, 0, width, height);
         const light = isLight();
         const labelCol = light ? "rgba(15,23,42,0.92)" : "rgba(226,232,240,0.92)";
         const labelDim = light ? "rgba(15,23,42,0.22)" : "rgba(226,232,240,0.18)";
         const grid = light ? "rgba(37,99,235,0.06)" : "rgba(148,163,184,0.07)";
-        ctx.save();
-        ctx.strokeStyle = grid;
-        ctx.lineWidth = 1;
-        const step = 48 * ui.cam.k;
-        const ox = (ui.cam.ox % step + step) % step;
-        const oy = (ui.cam.oy % step + step) % step;
-        ctx.beginPath();
-        for (let x = ox; x < width + step; x += step) {
-          ctx.moveTo(x, 0);
-          ctx.lineTo(x, height);
-        }
-        for (let y = oy; y < height + step; y += step) {
-          ctx.moveTo(0, y);
-          ctx.lineTo(width, y);
-        }
-        ctx.stroke();
-        ctx.restore();
-        ctx.save();
-        ctx.translate(ui.cam.ox, ui.cam.oy);
-        ctx.scale(ui.cam.k, ui.cam.k);
-        const inv = 1 / ui.cam.k;
-        for (const l of links) {
-          const a = byId.get(l.sourceId);
-          const b = byId.get(l.targetId);
-          if (!a || !b) continue;
-          const hot = ui.selected && (a.id === ui.selected || b.id === ui.selected);
-          const dim = ui.selected && !hot;
+        if (!is3d) {
+          ctx.save();
+          ctx.strokeStyle = grid;
+          ctx.lineWidth = 1;
+          const step = 48 * ui.cam.k;
+          const ox = (ui.cam.ox % step + step) % step;
+          const oy = (ui.cam.oy % step + step) % step;
           ctx.beginPath();
-          ctx.moveTo(a.x, a.y);
-          ctx.lineTo(b.x, b.y);
-          const g = ctx.createLinearGradient(a.x, a.y, b.x, b.y);
-          g.addColorStop(0, a.color);
-          g.addColorStop(1, b.color);
-          ctx.strokeStyle = g;
-          ctx.globalAlpha = dim ? 0.08 : hot ? 0.78 : 0.38;
-          ctx.lineWidth = (hot ? 2.2 : 1.3) * inv;
-          if (l.kind === "container_network" || l.kind === "container_volume") ctx.setLineDash([4 * inv, 3 * inv]);
-          else ctx.setLineDash([]);
+          for (let x = ox; x < width + step; x += step) {
+            ctx.moveTo(x, 0);
+            ctx.lineTo(x, height);
+          }
+          for (let y = oy; y < height + step; y += step) {
+            ctx.moveTo(0, y);
+            ctx.lineTo(width, y);
+          }
           ctx.stroke();
-          ctx.setLineDash([]);
-          ctx.globalAlpha = 1;
+          ctx.restore();
+        } else {
+          const g = ctx.createRadialGradient(width * 0.5, height * 0.45, 20, width * 0.5, height * 0.5, Math.max(width, height) * 0.55);
+          g.addColorStop(0, light ? "rgba(37,99,235,0.05)" : "rgba(59,130,246,0.07)");
+          g.addColorStop(1, "transparent");
+          ctx.fillStyle = g;
+          ctx.fillRect(0, 0, width, height);
         }
-        for (const p of particles) {
-          const role = roleOf(p);
-          let r = p.radius;
-          let alpha = 1;
-          if (role === "selected") r *= 1.25;
-          if (role === "dim") alpha = 0.2;
-          ctx.globalAlpha = alpha;
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, r + 6 * inv, 0, Math.PI * 2);
-          ctx.fillStyle = p.color;
-          ctx.globalAlpha = alpha * (role === "dim" ? 0.08 : 0.18);
-          ctx.fill();
-          ctx.globalAlpha = alpha;
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
-          ctx.fillStyle = p.color;
-          ctx.fill();
-          if (role === "selected") {
-            ctx.strokeStyle = light ? "#0f172a" : "#f8fafc";
-            ctx.lineWidth = 2.2 * inv;
-            ctx.stroke();
-          } else if (role === "related") {
-            ctx.strokeStyle = light ? "rgba(15,23,42,0.55)" : "rgba(248,250,252,0.65)";
-            ctx.lineWidth = 1.5 * inv;
-            ctx.stroke();
-          } else if (p.status === 2) {
-            ctx.strokeStyle = "#94a3b8";
-            ctx.lineWidth = 1.4 * inv;
-            ctx.stroke();
-          }
-          ctx.fillStyle = light ? "#ffffff" : "#f8fafc";
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, Math.max(2 * inv, r * 0.28), 0, Math.PI * 2);
-          ctx.fill();
-          const maxLen = p.type === "root" || p.type === "endpoint" ? 28 : 22;
-          const short = p.label.length > maxLen ? `${p.label.slice(0, maxLen - 1)}\u2026` : p.label;
-          const fontPx = (p.type === "root" || p.type === "endpoint" ? 13 : 11.5) * inv;
-          ctx.font = `${p.type === "root" || p.type === "endpoint" ? 650 : 500} ${fontPx}px system-ui, sans-serif`;
-          ctx.fillStyle = role === "dim" ? labelDim : labelCol;
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.fillText(short, p.x, p.y + r + 12 * inv);
-          if (p.expandable) {
-            ctx.font = `500 ${10 * inv}px system-ui, sans-serif`;
-            ctx.fillStyle = role === "dim" ? labelDim : light ? "rgba(100,116,139,0.9)" : "rgba(148,163,184,0.9)";
-            const mark = ui.expanded.has(p.id) ? "\u25BE" : "\u25B8";
-            ctx.fillText(`${mark} ${p.childCount}`, p.x, p.y + r + 24 * inv);
-          }
-          ctx.globalAlpha = 1;
+        projected.clear();
+        if (is3d) {
+          particles.forEach((p) => projected.set(p.id, project3(p.x, p.y, p.z || 0)));
         }
-        ctx.restore();
-        particles.forEach((p) => ui.positions.set(p.id, { x: p.x, y: p.y }));
+        const drawLinks = (list) => {
+          for (const l of list) {
+            const a = byId.get(l.sourceId);
+            const b = byId.get(l.targetId);
+            if (!a || !b) continue;
+            const pa = is3d ? projected.get(a.id) : { sx: a.x, sy: a.y };
+            const pb = is3d ? projected.get(b.id) : { sx: b.x, sy: b.y };
+            if (!pa || !pb) continue;
+            const hot = ui.selected && (a.id === ui.selected || b.id === ui.selected);
+            const dim = ui.selected && !hot;
+            const ax = is3d ? pa.sx : a.x;
+            const ay = is3d ? pa.sy : a.y;
+            const bx = is3d ? pb.sx : b.x;
+            const by = is3d ? pb.sy : b.y;
+            ctx.beginPath();
+            ctx.moveTo(ax, ay);
+            ctx.lineTo(bx, by);
+            const g = ctx.createLinearGradient(ax, ay, bx, by);
+            g.addColorStop(0, a.color);
+            g.addColorStop(1, b.color);
+            ctx.strokeStyle = g;
+            ctx.globalAlpha = dim ? 0.08 : hot ? 0.78 : is3d ? 0.32 : 0.38;
+            const inv = is3d ? 1 : 1 / ui.cam.k;
+            ctx.lineWidth = (hot ? 2.2 : 1.3) * (is3d ? Math.max(0.6, ((pa.scale || 1) + (pb.scale || 1)) / 2) : inv);
+            if (l.kind === "container_network" || l.kind === "container_volume") ctx.setLineDash([4 * inv, 3 * inv]);
+            else ctx.setLineDash([]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.globalAlpha = 1;
+          }
+        };
+        if (is3d) {
+          drawLinks(links);
+          const ordered = [...particles].sort((a, b) => (projected.get(a.id)?.depth || 0) - (projected.get(b.id)?.depth || 0));
+          for (const p of ordered) {
+            drawNode(p, projected.get(p.id), light, labelCol, labelDim);
+          }
+        } else {
+          ctx.save();
+          ctx.translate(ui.cam.ox, ui.cam.oy);
+          ctx.scale(ui.cam.k, ui.cam.k);
+          drawLinks(links);
+          for (const p of particles) drawNode(p, null, light, labelCol, labelDim);
+          ctx.restore();
+        }
+        particles.forEach((p) => ui.positions.set(p.id, { x: p.x, y: p.y, z: p.z || 0 }));
       };
       let frames = 0;
       let settled = false;
       const tick = () => {
         bag.state.topoRaf = 0;
         resolve();
+        if (is3d && settled && !particles.some((p) => p.isDragging)) {
+          ui.cam3.yaw += 22e-4;
+        }
         draw();
         frames += 1;
         if (frames === 8) bag.fitTopologyCamera();
         let energy = 0;
-        for (const p of particles) energy += p.vx * p.vx + p.vy * p.vy;
+        for (const p of particles) energy += p.vx * p.vx + p.vy * p.vy + (p.vz || 0) * (p.vz || 0);
         const dragging = particles.some((p) => p.isDragging);
         settled = frames > 45 && energy < 0.02 && !dragging;
-        if (!settled) bag.state.topoRaf = requestAnimationFrame(tick);
+        if (!settled || is3d) bag.state.topoRaf = requestAnimationFrame(tick);
       };
       const wake = () => {
         if (bag.state.topoRaf) return;
@@ -9112,9 +9291,21 @@ ${tip}`;
       let drag = null;
       let moved = false;
       const hitTest = (sx, sy) => {
-        const wpt = screenToWorld(sx, sy);
         let best = null;
         let bestD = Infinity;
+        if (is3d) {
+          for (const p of particles) {
+            const pr = projected.get(p.id) || project3(p.x, p.y, p.z || 0);
+            const r = p.radius * Math.max(0.45, pr.scale) + 8;
+            const d = Math.hypot(pr.sx - sx, pr.sy - sy);
+            if (d < r && d < bestD) {
+              best = p;
+              bestD = d;
+            }
+          }
+          return best;
+        }
+        const wpt = screenToWorld(sx, sy);
         for (const p of particles) {
           const d = Math.hypot(p.x - wpt.x, p.y - wpt.y);
           if (d < p.radius + 8 / ui.cam.k && d < bestD) {
@@ -9139,7 +9330,10 @@ ${tip}`;
           ui.selected = hit.id;
           bag.renderTopologySidePanel(nodeMap.get(hit.id) || hit);
         } else {
-          drag = { mode: "pan", last: { x: ev.clientX, y: ev.clientY } };
+          drag = {
+            mode: is3d ? "orbit" : "pan",
+            last: { x: ev.clientX, y: ev.clientY }
+          };
           wrap.classList.add("is-panning");
         }
         wrap.setPointerCapture?.(ev.pointerId);
@@ -9154,14 +9348,34 @@ ${tip}`;
           drag.last = { x: ev.clientX, y: ev.clientY };
           return;
         }
+        if (drag.mode === "orbit") {
+          ui.cam3.yaw += (ev.clientX - drag.last.x) * 8e-3;
+          ui.cam3.pitch = Math.max(-1.2, Math.min(1.2, ui.cam3.pitch + (ev.clientY - drag.last.y) * 8e-3));
+          drag.last = { x: ev.clientX, y: ev.clientY };
+          return;
+        }
         const { x, y } = localXY(ev);
         const p = byId.get(drag.id);
         if (!p) return;
-        const wpt = screenToWorld(x, y);
-        p.x = wpt.x;
-        p.y = wpt.y;
-        p.vx = 0;
-        p.vy = 0;
+        if (is3d) {
+          const pr = projected.get(p.id) || project3(p.x, p.y, p.z || 0);
+          const dx = (x - pr.sx) / Math.max(0.35, pr.scale);
+          const dy = (y - pr.sy) / Math.max(0.35, pr.scale);
+          const cy = Math.cos(ui.cam3.yaw);
+          const sy = Math.sin(ui.cam3.yaw);
+          p.x += dx * cy;
+          p.z = (p.z || 0) - dx * sy;
+          p.y += dy;
+          p.vx = 0;
+          p.vy = 0;
+          p.vz = 0;
+        } else {
+          const wpt = screenToWorld(x, y);
+          p.x = wpt.x;
+          p.y = wpt.y;
+          p.vx = 0;
+          p.vy = 0;
+        }
       });
       const endDrag = (ev) => {
         if (drag?.mode === "node") {
@@ -9171,7 +9385,7 @@ ${tip}`;
             ui.selected = drag.id;
             bag.renderTopologySidePanel(nodeMap.get(drag.id) || byId.get(drag.id));
           }
-        } else if (drag?.mode === "pan" && !moved) {
+        } else if ((drag?.mode === "pan" || drag?.mode === "orbit") && !moved) {
           ui.selected = null;
           bag.renderTopologySidePanel(null);
         }
@@ -9193,8 +9407,13 @@ ${tip}`;
       wrap.addEventListener("wheel", (ev) => {
         ev.preventDefault();
         wake();
+        if (is3d) {
+          const factor = ev.deltaY > 0 ? 1.12 : 0.89;
+          ui.cam3.dist = Math.min(4500, Math.max(60, ui.cam3.dist * factor));
+          return;
+        }
         const { x, y } = localXY(ev);
-        zoomAt(x, y, ev.deltaY > 0 ? 0.92 : 1.08);
+        zoomAt(x, y, ev.deltaY > 0 ? 0.88 : 1.14);
       }, { passive: false });
       const onResize = () => {
         const size = resize();

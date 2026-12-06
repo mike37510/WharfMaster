@@ -794,6 +794,7 @@ export function installCore() {
       bag.root.innerHTML = bag.shell('Erreur', `${bag.pageHeader('Erreur', false)}<div class="error-box">${bag.esc(err.message)}</div>`);
     }
     bag.bindAlertUi();
+    bag.bindUserMenu?.();
     bag.ensureAlertPolling();
     bag.refreshAlerts();
     bag.bindPageHelp?.();

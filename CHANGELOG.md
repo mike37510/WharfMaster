@@ -4,6 +4,19 @@ Toutes les dates sont en UTC+1.
 
 ## Unreleased
 
+## [2.6.2] — 2026-12-06
+
+### Ajouté
+- Topologie : mode **3D** (orbite, zoom, auto-rotation) en plus du graphe force 2D
+
+### Changé
+- Topologie : plages de zoom 2D/3D nettement élargies
+- Topologie : case **Scope personnel** réservée aux admins (les users sont déjà filtrés)
+- **Déconnexion** déplacée dans le menu avatar (haut droite) avec accès Profil ; retirée de la barre latérale
+
+### Compatibilité
+- Image / tag agent par défaut : **`wharfmaster-agent:2.6.0`** (inchangé)
+
 ## [2.6.1] — 2026-12-05
 
 ### Ajouté
