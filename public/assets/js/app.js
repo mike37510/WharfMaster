@@ -8411,46 +8411,52 @@ ${tip}`;
       const ui = bag.state.topoUi;
       const isAdmin = !!bag.isGlobalAdmin?.();
       if (!isAdmin) ui.scopeMine = false;
+      bag.state.topoFsCleanup?.();
+      bag.state.topoFsCleanup = null;
       bag.stopTopologySim?.();
       bag.root.innerHTML = bag.shell("Topologie", `
       ${bag.pageHeader("Topologie infra")}
       <p class="muted" style="margin:0 0 12px">
         Graphe force \u2014 <strong>plein</strong> = arborescence, <strong>pointill\xE9s</strong> = liens conteneur (stack / r\xE9seau / volume).
       </p>
-      <div class="topo-global-toolbar">
-        <div class="topo-view-switch" role="group" aria-label="Mode d\u2019affichage">
-          <button type="button" class="topo-view-btn ${ui.viewMode !== "3d" ? "is-active" : ""}" data-topo-view="2d" aria-pressed="${ui.viewMode !== "3d"}">2D</button>
-          <button type="button" class="topo-view-btn ${ui.viewMode === "3d" ? "is-active" : ""}" data-topo-view="3d" aria-pressed="${ui.viewMode === "3d"}">3D</button>
+      <div class="topo-fs-root" id="topo-fs-root">
+        <div class="topo-global-toolbar">
+          <div class="topo-view-switch" role="group" aria-label="Mode d\u2019affichage">
+            <button type="button" class="topo-view-btn ${ui.viewMode !== "3d" ? "is-active" : ""}" data-topo-view="2d" aria-pressed="${ui.viewMode !== "3d"}">2D</button>
+            <button type="button" class="topo-view-btn ${ui.viewMode === "3d" ? "is-active" : ""}" data-topo-view="3d" aria-pressed="${ui.viewMode === "3d"}">3D</button>
+          </div>
+          ${isAdmin ? `<label class="topo-check"><input type="checkbox" id="topo-scope-mine" ${ui.scopeMine ? "checked" : ""}> Scope personnel</label>` : ""}
+          <button type="button" class="btn btn-sm" id="topo-expand-all">Tout d\xE9plier</button>
+          <button type="button" class="btn btn-sm" id="topo-collapse">Replier</button>
+          <button type="button" class="btn btn-sm" id="topo-fit">Recadrer</button>
+          <button type="button" class="btn btn-sm" id="topo-fullscreen" aria-pressed="false" title="Plein \xE9cran (\xC9chap pour quitter)">Plein \xE9cran</button>
+          <span class="muted mono" id="topo-meta" style="font-size:12px;margin-left:auto"></span>
         </div>
-        ${isAdmin ? `<label class="topo-check"><input type="checkbox" id="topo-scope-mine" ${ui.scopeMine ? "checked" : ""}> Scope personnel</label>` : ""}
-        <button type="button" class="btn btn-sm" id="topo-expand-all">Tout d\xE9plier</button>
-        <button type="button" class="btn btn-sm" id="topo-collapse">Replier</button>
-        <button type="button" class="btn btn-sm" id="topo-fit">Recadrer</button>
-        <span class="muted mono" id="topo-meta" style="font-size:12px;margin-left:auto"></span>
-      </div>
-      <div class="topo-filter-bar" id="topo-filters">
-        <input type="search" class="topo-filter-search" id="topo-query" placeholder="Filtrer par nom\u2026" value="${bag.esc(ui.query || "")}" autocomplete="off">
-        <div class="topo-filter-chips" role="group" aria-label="Types visibles">
-          ${[
+        <div class="topo-filter-bar" id="topo-filters">
+          <input type="search" class="topo-filter-search" id="topo-query" placeholder="Filtrer par nom\u2026" value="${bag.esc(ui.query || "")}" autocomplete="off">
+          <div class="topo-filter-chips" role="group" aria-label="Types visibles">
+            ${[
         ["stacks", "Stacks", TYPE_COLOR.stack],
         ["orphans", "Hors stack", TYPE_COLOR.container],
         ["networks", "R\xE9seaux", TYPE_COLOR.network],
         ["volumes", "Volumes", TYPE_COLOR.volume],
         ["containers", "Conteneurs", "#16a34a"]
       ].map(([key, label, color]) => `
-            <label class="topo-filter-chip ${ui.filters[key] ? "is-on" : ""}" style="--chip:${color}">
-              <input type="checkbox" data-topo-filter="${key}" ${ui.filters[key] ? "checked" : ""}>
-              <span>${label}</span>
-            </label>`).join("")}
+              <label class="topo-filter-chip ${ui.filters[key] ? "is-on" : ""}" style="--chip:${color}">
+                <input type="checkbox" data-topo-filter="${key}" ${ui.filters[key] ? "checked" : ""}>
+                <span>${label}</span>
+              </label>`).join("")}
+          </div>
+          <button type="button" class="btn btn-sm topo-fs-exit" id="topo-fullscreen-exit" hidden>Quitter plein \xE9cran</button>
         </div>
-      </div>
-      <div class="topo-global-layout">
-        <div class="topo-global-stage" id="topo-stage">
-          <div class="muted" style="padding:24px">Chargement du graphe\u2026</div>
+        <div class="topo-global-layout">
+          <div class="topo-global-stage" id="topo-stage">
+            <div class="muted" style="padding:24px">Chargement du graphe\u2026</div>
+          </div>
+          <aside class="topo-global-side" id="topo-side">
+            <div class="muted">S\xE9lectionnez un n\u0153ud</div>
+          </aside>
         </div>
-        <aside class="topo-global-side" id="topo-side">
-          <div class="muted">S\xE9lectionnez un n\u0153ud</div>
-        </aside>
       </div>
     `, { subtitle: "Graphe neuronal multi-n\u0153uds" });
       document.getElementById("refresh")?.addEventListener("click", () => bag.viewTopology());
@@ -8507,6 +8513,72 @@ ${tip}`;
         bag.fitTopologyCamera?.({ force: true });
         bag.state.topoWake?.({ redrawOnly: true });
       });
+      const fsRoot = document.getElementById("topo-fs-root");
+      const fsBtn = document.getElementById("topo-fullscreen");
+      const fsExitBtn = document.getElementById("topo-fullscreen-exit");
+      const topoIsFullscreen = () => !!(fsRoot && document.fullscreenElement === fsRoot || fsRoot?.classList.contains("is-fs-fallback"));
+      const syncTopoFullscreenUi = () => {
+        const on = topoIsFullscreen();
+        fsRoot?.classList.toggle("is-fs-active", on);
+        if (fsBtn) {
+          fsBtn.setAttribute("aria-pressed", on ? "true" : "false");
+          fsBtn.hidden = on;
+        }
+        if (fsExitBtn) {
+          fsExitBtn.hidden = !on;
+        }
+        requestAnimationFrame(() => {
+          bag.state.topoResizeHandler?.();
+          window.dispatchEvent(new Event("resize"));
+          bag.state.topoWake?.({ redrawOnly: true });
+        });
+      };
+      const exitTopoFullscreen = async () => {
+        try {
+          if (document.fullscreenElement) await document.exitFullscreen();
+        } catch {
+        }
+        fsRoot?.classList.remove("is-fs-fallback");
+        syncTopoFullscreenUi();
+      };
+      const enterTopoFullscreen = async () => {
+        if (!fsRoot) return;
+        try {
+          if (fsRoot.requestFullscreen) {
+            await fsRoot.requestFullscreen();
+          } else {
+            fsRoot.classList.add("is-fs-fallback");
+          }
+        } catch {
+          fsRoot.classList.add("is-fs-fallback");
+        }
+        syncTopoFullscreenUi();
+      };
+      fsBtn?.addEventListener("click", () => {
+        if (topoIsFullscreen()) exitTopoFullscreen();
+        else enterTopoFullscreen();
+      });
+      fsExitBtn?.addEventListener("click", () => exitTopoFullscreen());
+      const onFsChange = () => {
+        if (!document.fullscreenElement) fsRoot?.classList.remove("is-fs-fallback");
+        syncTopoFullscreenUi();
+      };
+      document.addEventListener("fullscreenchange", onFsChange);
+      const onFsKey = (ev) => {
+        if (ev.key === "Escape" && fsRoot?.classList.contains("is-fs-fallback")) {
+          exitTopoFullscreen();
+        }
+      };
+      document.addEventListener("keydown", onFsKey);
+      bag.state.topoFsCleanup = () => {
+        document.removeEventListener("fullscreenchange", onFsChange);
+        document.removeEventListener("keydown", onFsKey);
+        if (document.fullscreenElement === fsRoot) {
+          document.exitFullscreen?.().catch(() => {
+          });
+        }
+        fsRoot?.classList.remove("is-fs-fallback");
+      };
       document.querySelectorAll("[data-topo-view]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const mode = btn.getAttribute("data-topo-view") === "3d" ? "3d" : "2d";

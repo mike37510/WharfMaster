@@ -4511,6 +4511,75 @@ button.quick-tile {
 }
 
 /* Topologie globale (API /api/topology) — graphe neuronal */
+.topo-fs-root {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.topo-fs-root:fullscreen,
+.topo-fs-root:-webkit-full-screen,
+.topo-fs-root.is-fs-fallback,
+.topo-fs-root.is-fs-active {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  padding: 12px 16px 16px;
+  background: var(--bg, #0b1220);
+  overflow: hidden;
+}
+.topo-fs-root.is-fs-fallback {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+}
+/* Plein écran : uniquement filtres + graphe */
+.topo-fs-root:fullscreen .topo-global-toolbar,
+.topo-fs-root:-webkit-full-screen .topo-global-toolbar,
+.topo-fs-root.is-fs-fallback .topo-global-toolbar,
+.topo-fs-root.is-fs-active .topo-global-toolbar {
+  display: none;
+}
+.topo-fs-root:fullscreen .topo-global-side,
+.topo-fs-root:-webkit-full-screen .topo-global-side,
+.topo-fs-root.is-fs-fallback .topo-global-side,
+.topo-fs-root.is-fs-active .topo-global-side {
+  display: none;
+}
+.topo-fs-root:fullscreen .topo-filter-bar,
+.topo-fs-root:-webkit-full-screen .topo-filter-bar,
+.topo-fs-root.is-fs-fallback .topo-filter-bar,
+.topo-fs-root.is-fs-active .topo-filter-bar {
+  margin-bottom: 10px;
+  flex-shrink: 0;
+}
+.topo-fs-exit {
+  margin-left: auto;
+}
+.topo-fs-root:fullscreen .topo-global-layout,
+.topo-fs-root:-webkit-full-screen .topo-global-layout,
+.topo-fs-root.is-fs-fallback .topo-global-layout,
+.topo-fs-root.is-fs-active .topo-global-layout {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+  grid-template-columns: 1fr;
+  gap: 0;
+}
+.topo-fs-root:fullscreen .topo-global-stage,
+.topo-fs-root:-webkit-full-screen .topo-global-stage,
+.topo-fs-root.is-fs-fallback .topo-global-stage,
+.topo-fs-root.is-fs-active .topo-global-stage {
+  min-height: 0;
+  height: 100%;
+  border-radius: 12px;
+}
+.topo-fs-root:fullscreen .topo-canvas-wrap,
+.topo-fs-root:-webkit-full-screen .topo-canvas-wrap,
+.topo-fs-root.is-fs-fallback .topo-canvas-wrap,
+.topo-fs-root.is-fs-active .topo-canvas-wrap {
+  height: 100%;
+  min-height: 0;
+}
 .topo-global-toolbar {
   display: flex;
   flex-wrap: wrap;

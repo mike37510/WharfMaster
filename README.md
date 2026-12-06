@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| **Version** | 2.6.3 |
+| **Version** | 2.6.4 |
 | **Console** | `/app` |
 | **API** | `/api` |
 | **DocumentRoot** | `public/` uniquement |

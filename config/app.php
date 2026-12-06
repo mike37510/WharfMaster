@@ -29,7 +29,7 @@ if (is_file($jwtSecretFile) && is_readable($jwtSecretFile)) {
 
 return [
     'app_name' => 'WharfMaster',
-    'version' => '2.6.3',
+    'version' => '2.6.4',
     'edition' => 'CE',
     'root' => $root,
     'var_dir' => $varDir,

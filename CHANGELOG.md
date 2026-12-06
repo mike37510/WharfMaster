@@ -4,6 +4,17 @@ Toutes les dates sont en UTC+1.
 
 ## Unreleased
 
+## [2.6.4] — 2026-12-06
+
+### Ajouté
+- Topologie : mode **plein écran** (filtres + graphe uniquement ; Échap / Quitter pour sortir)
+
+### Docs
+- README + DOCUMENTATION alignés sur 2.6.4
+
+### Compatibilité
+- Image / tag agent par défaut : **`wharfmaster-agent:2.6.0`** (inchangé)
+
 ## [2.6.3] — 2026-12-06
 
 ### Changé
