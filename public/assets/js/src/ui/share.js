@@ -98,7 +98,17 @@ export function install() {
         return;
       }
       if (route.startsWith('templates/')) {
-        const id = templateId || route.split('/')[1];
+        const parts = route.split('/');
+        if (parts[1] === 'official') {
+          if (parts[2] && typeof bag.viewOfficialTemplateDetail === 'function') {
+            await bag.viewOfficialTemplateDetail(parts[2]);
+          } else {
+            bag.state.templateFilter = 'official';
+            await bag.viewTemplates?.();
+          }
+          return;
+        }
+        const id = templateId || parts[1];
         if (id && typeof bag.viewTemplateDetail === 'function') {
           await bag.viewTemplateDetail(id);
         }

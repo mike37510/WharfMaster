@@ -882,7 +882,8 @@ export function install() {
     disabled = false,
     modal, name, running, del, reset, elId, label,
     editTeam, delTeam, delAcl, scanImg, runSched, delSched,
-    statsId, shareType, shareKey, deployTpl, duplicateTpl, extraClass = '',
+    statsId, shareType, shareKey, deployTpl, duplicateTpl,
+    deployOfficialTpl, duplicateOfficialTpl, extraClass = '',
   }) {
     const withLabel = !!(label && String(label).trim());
     const isDisabled = !!disabled && tag === 'button';
@@ -914,6 +915,8 @@ export function install() {
       shareKey != null ? `data-share-key="${bag.esc(shareKey)}"` : '',
       deployTpl != null ? `data-deploy-tpl="${bag.esc(deployTpl)}"` : '',
       duplicateTpl != null ? `data-duplicate-tpl="${bag.esc(duplicateTpl)}"` : '',
+      deployOfficialTpl != null ? `data-deploy-official-tpl="${bag.esc(deployOfficialTpl)}"` : '',
+      duplicateOfficialTpl != null ? `data-duplicate-official-tpl="${bag.esc(duplicateOfficialTpl)}"` : '',
       tag === 'button' ? 'type="button"' : '',
       isDisabled ? 'disabled aria-disabled="true"' : '',
     ].filter(Boolean).join(' ');

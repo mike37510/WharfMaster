@@ -1,6 +1,6 @@
 # WharfMaster — Documentation
 
-Guide d’utilisation de la console et de l’**API HTTP**. Version applicative : **2.6.7**.
+Guide d’utilisation de la console et de l’**API HTTP**. Version applicative : **2.6.8**.
 
 | | |
 |---|---|
@@ -552,6 +552,11 @@ Visibilité : **privé** (défaut), **partagé** (users / équipes), ou **toute 
 | Méthode | Chemin | Description |
 |---------|--------|-------------|
 | GET | `/api/templates?filter=` | Liste visibles (`mine` / `public` / `shared` / vide) |
+| GET | `/api/templates/official` | Liste depuis le **cache local** (+ `NeedsSync` / sync fond si > 24 h) |
+| POST | `/api/templates/official/sync` | Démarre une sync Git en arrière-plan (non bloquant) |
+| GET | `/api/templates/official/{slug}` | Détail depuis le cache (fallback réseau si manquant) |
+| POST | `/api/templates/official/{slug}/deploy` | Déploie depuis le cache / fallback |
+| POST | `/api/templates/official/{slug}/duplicate` | Copie locale privée |
 | POST | `/api/templates` | Créer (`Title`, `Slug`, `Description`, `ComposeYaml`, `Variables`, `IsPublic`) |
 | GET | `/api/templates/{id}` | Détail + schéma variables |
 | PUT | `/api/templates/{id}` | Modifier (owner / admin) — snapshot version automatique |
@@ -662,7 +667,7 @@ Pack ZIP : Paramètres → Nœuds → bundle (Dockerfile, sources, `deploy.sh`, 
 - Pas de Kubernetes / Edge / NAT-tunnel ; l’agent doit être joignable depuis le principal.
 - Pas de SSO OIDC/SAML (LDAP/AD uniquement).
 - Backup = téléchargement ; restore manuel (`RESTORE.md`).
-- Templates Compose natifs (catalogue WharfMaster) ; pas d’import catalogue Portainer App Templates / stacks Git.
+- Templates Compose natifs + catalogue Git officiel (`wharfmaster-templates`) ; pas d’import catalogue Portainer App Templates.
 - Scan CVE dépend de Trivy ; désactivable sans bloquer les déploiements (dernier scan conservé si Trivy KO).
 
 ---

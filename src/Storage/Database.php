@@ -299,6 +299,13 @@ CREATE TABLE IF NOT EXISTS template_counters (
     FOREIGN KEY(template_id) REFERENCES templates(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS catalog_counters (
+    slug TEXT NOT NULL,
+    namespace TEXT NOT NULL DEFAULT '',
+    value INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(slug, namespace)
+);
+
 CREATE TABLE IF NOT EXISTS template_versions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     template_id INTEGER NOT NULL,

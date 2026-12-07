@@ -29,10 +29,12 @@ if (is_file($jwtSecretFile) && is_readable($jwtSecretFile)) {
 
 return [
     'app_name' => 'WharfMaster',
-    'version' => '2.6.7',
+    'version' => '2.6.8',
     'edition' => 'CE',
     'root' => $root,
     'var_dir' => $varDir,
+    'templates_catalog_repo' => getenv('WHARFMASTER_TEMPLATES_REPO') ?: 'mike37510/wharfmaster-templates',
+    'templates_catalog_branch' => getenv('WHARFMASTER_TEMPLATES_BRANCH') ?: 'main',
     'agent_dir' => $root . '/agent',
     'docs_dir' => $root . '/docs',
     'agent_image' => getenv('WHARFMASTER_AGENT_IMAGE')

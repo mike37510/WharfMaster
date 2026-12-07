@@ -739,11 +739,29 @@ export function installCore() {
       else if (bag.state.route.startsWith('stacks/')) {
         await bag.viewStackDetail(bag.state.route.split('/')[1]);
       }
-      else if (bag.state.route === 'templates' || bag.state.route === 'templates/new') await bag.viewTemplates();
+      else if (bag.state.route === 'templates' || bag.state.route === 'templates/new') {
+        if (bag.state.route === 'templates') {
+          bag.state.templateMode = 'mine';
+          if (bag.state.templateFilter === 'official') bag.state.templateFilter = 'mine';
+        }
+        await bag.viewTemplates();
+      }
       else if (bag.state.route.startsWith('templates/')) {
-        const tid = bag.state.route.split('/')[1];
-        const sub = bag.state.route.split('/')[2];
-        if (sub === 'edit') await bag.showTemplateEditor(tid);
+        const parts = bag.state.route.split('/');
+        const tid = parts[1];
+        const sub = parts[2];
+        if (tid === 'official') {
+          const slug = sub || '';
+          const action = parts[3];
+          bag.state.templateMode = 'community';
+          bag.state.templateFilter = 'official';
+          if (!slug) {
+            await bag.viewTemplates();
+          } else {
+            await bag.viewOfficialTemplateDetail(slug);
+            if (action === 'deploy') await bag.openDeployOfficialTemplate(slug);
+          }
+        } else if (sub === 'edit') await bag.showTemplateEditor(tid);
         else {
           await bag.viewTemplateDetail(tid);
           // Deep-link legacy : ouvrir le modal après la fiche (hash normalisé dans openDeployTemplate).

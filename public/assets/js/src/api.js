@@ -414,6 +414,12 @@ export const Api = (() => {
       }),
     templates: (filter = '') =>
       request(`/api/templates${filter ? `?filter=${encodeURIComponent(filter)}` : ''}`),
+    officialTemplates: () =>
+      request('/api/templates/official'),
+    syncOfficialTemplates: () =>
+      request('/api/templates/official/sync', { method: 'POST', body: '{}' }),
+    officialTemplate: (slug) =>
+      request(`/api/templates/official/${encodeURIComponent(slug)}`),
     template: (id) => request(`/api/templates/${id}`),
     templateVersions: (id) => request(`/api/templates/${id}/versions`),
     createTemplate: (payload) =>
@@ -422,6 +428,8 @@ export const Api = (() => {
       request(`/api/templates/${id}`, { method: 'PUT', body: JSON.stringify(payload) }),
     duplicateTemplate: (id) =>
       request(`/api/templates/${id}/duplicate`, { method: 'POST', body: '{}' }),
+    duplicateOfficialTemplate: (slug) =>
+      request(`/api/templates/official/${encodeURIComponent(slug)}/duplicate`, { method: 'POST', body: '{}' }),
     restoreTemplateVersion: (id, versionId) =>
       request(`/api/templates/${id}/versions/${versionId}/restore`, { method: 'POST', body: '{}' }),
     deleteTemplate: (id) =>
@@ -429,6 +437,13 @@ export const Api = (() => {
     deployTemplate: (id, payload) => {
       const ep = payload?.EndpointId || getEndpointId();
       return request(`/api/templates/${id}/deploy?endpointId=${ep}`, {
+        method: 'POST',
+        body: JSON.stringify(payload || {}),
+      });
+    },
+    deployOfficialTemplate: (slug, payload) => {
+      const ep = payload?.EndpointId || getEndpointId();
+      return request(`/api/templates/official/${encodeURIComponent(slug)}/deploy?endpointId=${ep}`, {
         method: 'POST',
         body: JSON.stringify(payload || {}),
       });

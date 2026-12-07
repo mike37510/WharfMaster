@@ -372,6 +372,12 @@ $R->get('/api/endpoints', function ($r, $p) use ($ctx, $u) {
 
         $R->get('/api/templates', fn ($r, $p) => $templates->listTemplates($r, $u($p)));
         $R->post('/api/templates', fn ($r, $p) => $templates->createTemplate($r, $u($p)));
+        // Catalogue Git officiel (avant {id} pour éviter les collisions)
+        $R->get('/api/templates/official', fn ($r, $p) => $templates->listOfficial($r, $u($p)));
+        $R->post('/api/templates/official/sync', fn ($r, $p) => $templates->syncOfficial($r, $u($p)));
+        $R->get('/api/templates/official/{slug}', fn ($r, $p) => $templates->getOfficial((string) $p['slug'], $u($p)));
+        $R->post('/api/templates/official/{slug}/deploy', fn ($r, $p) => $templates->deployOfficial((string) $p['slug'], $r, $u($p)));
+        $R->post('/api/templates/official/{slug}/duplicate', fn ($r, $p) => $templates->duplicateOfficial((string) $p['slug'], $r, $u($p)));
         $R->post('/api/templates/{id}/duplicate', fn ($r, $p) => $templates->duplicateTemplate((int) $p['id'], $r, $u($p)));
         $R->get('/api/templates/{id}', fn ($r, $p) => $templates->getTemplate((int) $p['id'], $u($p)));
         $R->put('/api/templates/{id}', fn ($r, $p) => $templates->updateTemplate((int) $p['id'], $r, $u($p)));

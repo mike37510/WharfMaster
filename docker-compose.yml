@@ -9,7 +9,7 @@
 services:
   wharfmaster:
     build: .
-    image: wharfmaster:2.6.7
+    image: wharfmaster:2.6.8
     pull_policy: build
     container_name: wharfmaster
     restart: unless-stopped

@@ -6,6 +6,7 @@ namespace App\Http\Controllers;
 use App\Access\Ownership;
 use App\Http\Request;
 use App\Http\Response;
+use App\Template\OfficialCatalog;
 use App\Template\VariableResolver;
 
 final class TemplatesController extends BaseController
@@ -14,6 +15,11 @@ final class TemplatesController extends BaseController
     private const TITLE_MIN = 3;
     private const TITLE_MAX = 80;
     private const DESC_MIN = 20;
+
+    private function officialCatalog(): OfficialCatalog
+    {
+        return OfficialCatalog::fromConfig($this->config);
+    }
 
     /** @param array{id:int,username:string,role:int} $user */
     public function listTemplates(Request $request, array $user): Response
@@ -534,5 +540,261 @@ final class TemplatesController extends BaseController
             'Note' => (string) ($row['note'] ?? ''),
             'CreatedAt' => (int) ($row['created_at'] ?? 0),
         ];
+    }
+
+    /**
+     * Liste depuis le cache local (instantané). Déclenche une sync fond si > 24 h.
+     * GET /api/templates/official
+     *
+     * @param array{id:int,username:string,role:int} $user
+     */
+    public function listOfficial(Request $request, array $user): Response
+    {
+        unset($user, $request);
+        $cat = $this->officialCatalog();
+        $items = $cat->listFromCache();
+        $needsSync = $cat->needsSync();
+        $syncStarted = false;
+        if ($needsSync) {
+            $bg = $cat->startBackgroundSync();
+            $syncStarted = !empty($bg['Started']);
+        }
+        return Response::json([
+            'Items' => $items,
+            'Repo' => $cat->repo(),
+            'Branch' => $cat->branch(),
+            'SyncedAt' => $cat->lastSyncAt(),
+            'NeedsSync' => $needsSync,
+            'SyncStarted' => $syncStarted,
+            'SyncRunning' => $cat->isSyncRunning(),
+            'SyncTtlSeconds' => OfficialCatalog::SYNC_TTL,
+        ]);
+    }
+
+    /**
+     * Lance (ou signale) une sync catalogue en arrière-plan — ne bloque pas.
+     * POST /api/templates/official/sync
+     *
+     * @param array{id:int,username:string,role:int} $user
+     */
+    public function syncOfficial(Request $request, array $user): Response
+    {
+        unset($user);
+        $cat = $this->officialCatalog();
+        $force = in_array(strtolower((string) ($request->query('force') ?? '')), ['1', 'true', 'yes'], true);
+        $bg = $cat->startBackgroundSync($force);
+        return Response::json([
+            'Started' => !empty($bg['Started']),
+            'Reason' => $bg['Reason'] ?? null,
+            'NeedsSync' => $cat->needsSync(),
+            'SyncRunning' => $cat->isSyncRunning(),
+            'SyncedAt' => $cat->lastSyncAt(),
+        ]);
+    }
+
+    /**
+     * Détail depuis le cache local (fallback réseau si cache manquant).
+     * GET /api/templates/official/{slug}
+     *
+     * @param array{id:int,username:string,role:int} $user
+     */
+    public function getOfficial(string $slug, array $user): Response
+    {
+        unset($user);
+        $cat = $this->officialCatalog();
+        if ($cat->needsSync()) {
+            $cat->startBackgroundSync();
+        }
+        try {
+            return Response::json($cat->getTemplate($slug, true));
+        } catch (\InvalidArgumentException $e) {
+            return Response::error($e->getMessage(), 400);
+        } catch (\Throwable $e) {
+            return Response::error($e->getMessage(), 502);
+        }
+    }
+
+    /**
+     * Déploie la dernière version Git du template officiel.
+     * POST /api/templates/official/{slug}/deploy
+     *
+     * @param array{id:int,username:string,role:int} $user
+     */
+    public function deployOfficial(string $slug, Request $request, array $user): Response
+    {
+        try {
+            $tpl = $this->officialCatalog()->fetchLatest($slug);
+        } catch (\InvalidArgumentException $e) {
+            return Response::error($e->getMessage(), 400);
+        } catch (\Throwable $e) {
+            return Response::error($e->getMessage(), 502);
+        }
+
+        $body = $request->json();
+        $endpointId = (int) ($request->query('endpointId')
+            ?? $body['EndpointId']
+            ?? $body['endpointId']
+            ?? 0);
+        $valuesRaw = $body['Values'] ?? $body['values'] ?? [];
+        if (!is_array($valuesRaw)) {
+            $valuesRaw = [];
+        }
+        $values = [];
+        foreach ($valuesRaw as $k => $v) {
+            $values[(string) $k] = is_scalar($v) || $v === null ? (string) $v : '';
+        }
+        $schema = [];
+        foreach ($tpl['Variables'] as $v) {
+            if (!is_array($v)) {
+                continue;
+            }
+            $schema[] = [
+                'key' => (string) ($v['Key'] ?? ''),
+                'label' => (string) ($v['Label'] ?? ''),
+                'type' => (string) ($v['Type'] ?? 'string'),
+                'required' => !empty($v['Required']),
+                'default' => (string) ($v['Default'] ?? ''),
+                'help' => (string) ($v['Help'] ?? ''),
+            ];
+        }
+        $catalogSlug = (string) ($tpl['Slug'] ?? $slug);
+        try {
+            $resolved = VariableResolver::resolve(
+                (string) ($tpl['ComposeYaml'] ?? ''),
+                $schema,
+                $values,
+                $user,
+                fn (string $ns): int => $this->repo->nextCatalogCounter($catalogSlug, $ns),
+            );
+        } catch (\InvalidArgumentException $e) {
+            return Response::error($e->getMessage(), 400);
+        }
+
+        $name = trim((string) ($body['Name'] ?? $body['name'] ?? ''));
+        if ($name === '') {
+            $inc = $this->repo->nextCatalogCounter($catalogSlug, 'stackname');
+            $name = $catalogSlug . '-' . $inc;
+        }
+        try {
+            $nameResolved = VariableResolver::resolve(
+                $name,
+                [],
+                $resolved['values'],
+                $user,
+                fn (string $ns): int => $this->repo->nextCatalogCounter($catalogSlug, $ns !== '' ? $ns : 'name'),
+            );
+            $name = $nameResolved['yaml'];
+        } catch (\InvalidArgumentException $e) {
+            return Response::error($e->getMessage(), 400);
+        }
+        $name = preg_replace('/[^a-zA-Z0-9_.-]+/', '-', $name) ?? $name;
+        $name = trim($name, '-_.');
+        if ($name === '') {
+            return Response::error('Nom de stack invalide après résolution', 400);
+        }
+
+        $pullImages = !empty($body['PullImages']) || !empty($body['pullImages']) || !empty($body['Pull']);
+        $result = $this->createComposeStackDeployment(
+            $user,
+            $endpointId,
+            $name,
+            $resolved['yaml'],
+            $resolved['env'],
+            $pullImages,
+            true,
+        );
+        if ($result instanceof Response) {
+            return $result;
+        }
+        $stack = $result['stack'];
+        $pinnedPorts = [];
+        try {
+            $pinnedPorts = $this->pinEphemeralPortsAfterDeploy(
+                $stack,
+                $endpointId,
+                $name,
+                $resolved['yaml'],
+                $resolved['env'],
+                $user,
+            );
+            if ($pinnedPorts !== []) {
+                $fresh = $this->repo->getStack((int) ($stack['id'] ?? 0));
+                if (is_array($fresh)) {
+                    $stack = $fresh;
+                }
+            }
+        } catch (\Throwable $e) {
+            error_log('[WharfMaster] pin ephemeral ports (official): ' . $e->getMessage());
+        }
+        $this->audit($user, 'template.official.deploy', 'Déploiement catalogue officiel « ' . ($tpl['Title'] ?? $slug) . ' » → stack « ' . $name . ' »', $request, [
+            'slug' => $catalogSlug,
+            'version' => $tpl['Version'] ?? '',
+            'stackId' => (int) ($stack['id'] ?? 0),
+            'name' => $name,
+            'endpointId' => $endpointId,
+            'pinnedPorts' => $pinnedPorts,
+        ]);
+        return Response::json([
+            'Stack' => $this->formatStack($stack),
+            'Slug' => $catalogSlug,
+            'PinnedPorts' => $pinnedPorts,
+        ], 201);
+    }
+
+    /**
+     * Duplique la dernière version Git en template local (privé).
+     * POST /api/templates/official/{slug}/duplicate
+     *
+     * @param array{id:int,username:string,role:int} $user
+     */
+    public function duplicateOfficial(string $slug, Request $request, array $user): Response
+    {
+        try {
+            $tpl = $this->officialCatalog()->fetchLatest($slug);
+        } catch (\InvalidArgumentException $e) {
+            return Response::error($e->getMessage(), 400);
+        } catch (\Throwable $e) {
+            return Response::error($e->getMessage(), 502);
+        }
+
+        $baseSlug = (string) ($tpl['Slug'] ?? $slug);
+        $newSlug = $baseSlug . '-copy';
+        $i = 2;
+        while ($this->repo->getTemplateBySlug($newSlug)) {
+            $newSlug = $baseSlug . '-copy-' . $i;
+            $i++;
+        }
+        $vars = [];
+        foreach ($tpl['Variables'] as $v) {
+            if (!is_array($v)) {
+                continue;
+            }
+            $vars[] = [
+                'key' => (string) ($v['Key'] ?? ''),
+                'label' => (string) ($v['Label'] ?? ''),
+                'type' => (string) ($v['Type'] ?? 'string'),
+                'required' => !empty($v['Required']),
+                'default' => (string) ($v['Default'] ?? ''),
+                'help' => (string) ($v['Help'] ?? ''),
+            ];
+        }
+        $row = $this->repo->createTemplate(
+            $newSlug,
+            trim((string) ($tpl['Title'] ?? $baseSlug) . ' (copie)'),
+            (string) ($tpl['Description'] ?? ''),
+            (string) ($tpl['ComposeYaml'] ?? ''),
+            $vars,
+            Ownership::userId($user),
+            Ownership::username($user),
+            false,
+            Ownership::userId($user),
+            Ownership::username($user),
+            'Duplication catalogue officiel « ' . $baseSlug . ' »'
+        );
+        $this->audit($user, 'template.official.duplicate', 'Duplication catalogue officiel « ' . $baseSlug . ' »', $request, [
+            'slug' => $baseSlug,
+            'duplicateId' => (int) ($row['id'] ?? 0),
+        ]);
+        return Response::json($this->formatTemplate($row, $user), 201);
     }
 }

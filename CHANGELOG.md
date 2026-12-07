@@ -4,6 +4,21 @@ Toutes les dates sont en UTC+1.
 
 ## Unreleased
 
+## [2.6.8] — 2026-05-07
+
+### Ajouté
+- Templates **Officiels** : catalogue Git [`mike37510/wharfmaster-templates`](https://github.com/mike37510/wharfmaster-templates)
+- Miroir local + **sync arrière-plan ~24 h** (n’bloque pas l’UI) ; lecture depuis le cache
+- Dupliquer un officiel → copie locale éditable
+- UI : bascule claire **Mes templates** / **Catalogue communautaire**
+- Versions catalogue = versions des apps (ex. WordPress 6.7 + MariaDB 11.4), pas un faux `1.0.0`
+
+### Docs
+- README + DOCUMENTATION alignés sur 2.6.8
+
+### Compatibilité
+- Image / tag agent par défaut : **`wharfmaster-agent:2.6.0`** (inchangé)
+
 ## [2.6.7] — 2026-12-06
 
 ### Ajouté

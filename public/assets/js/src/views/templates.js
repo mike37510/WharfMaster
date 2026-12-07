@@ -148,6 +148,9 @@ labels:
 
   bag.templateVisibilityBadge = function templateVisibilityBadge(t) {
     const v = t.Visibility || (t.IsPublic ? 'public' : (t.ShareCount > 0 ? 'shared' : 'private'));
+    if (v === 'official' || t.Source === 'official') {
+      return '<span class="badge badge-running" title="Catalogue Git officiel"><span class="badge-dot"></span>Officiel</span>';
+    }
     if (v === 'public') return '<span class="badge badge-running" title="Visible par tous"><span class="badge-dot"></span>Public</span>';
     if (v === 'shared') return '<span class="badge badge-paused" title="Partagé"><span class="badge-dot"></span>Partagé</span>';
     return '<span class="badge badge-created" title="Privé"><span class="badge-dot"></span>Privé</span>';
@@ -158,10 +161,48 @@ labels:
       bag.showTemplateEditor(null);
       return;
     }
-    const filter = bag.state.templateFilter || '';
+    // Deux univers distincts : locaux (création) vs catalogue communautaire (Git)
+    if (!bag.state.templateMode) bag.state.templateMode = 'mine';
+    if (bag.state.templateFilter === 'official') bag.state.templateMode = 'community';
+    if (bag.state.route === 'templates/official' || String(bag.state.route || '').startsWith('templates/official')) {
+      bag.state.templateMode = 'community';
+    }
+    const mode = bag.state.templateMode === 'community' ? 'community' : 'mine';
+    const isOfficial = mode === 'community';
+    const filter = isOfficial ? 'official' : (bag.state.templateFilter === 'official' ? 'mine' : (bag.state.templateFilter || 'mine'));
+    if (!isOfficial && (bag.state.templateFilter === 'official' || bag.state.templateFilter === '')) {
+      bag.state.templateFilter = filter;
+    }
+
     let list = [];
+    let officialMeta = null;
     try {
-      list = await bag.Api.templates(filter);
+      if (isOfficial) {
+        officialMeta = await bag.Api.officialTemplates();
+        list = officialMeta?.Items || [];
+        // Sync fond si besoin — ne bloque pas l’affichage
+        if (officialMeta?.NeedsSync || officialMeta?.SyncStarted) {
+          bag.Api.syncOfficialTemplates?.().then((res) => {
+            if (res?.Started && !(list || []).length) {
+              // Première sync : recharger la liste une fois le miroir prêt (polling léger)
+              let tries = 0;
+              const poll = () => {
+                tries += 1;
+                bag.Api.officialTemplates().then((meta) => {
+                  if ((meta?.Items || []).length) {
+                    if (bag.state.templateMode === 'community') bag.viewTemplates();
+                  } else if (tries < 8) {
+                    setTimeout(poll, 1500);
+                  }
+                }).catch(() => {});
+              };
+              setTimeout(poll, 1200);
+            }
+          }).catch(() => {});
+        }
+      } else {
+        list = await bag.Api.templates(filter === 'mine' || filter === 'public' || filter === 'shared' ? filter : 'mine');
+      }
     } catch (err) {
       bag.root.innerHTML = bag.shell('Templates', `
         ${bag.pageHeader('Templates')}
@@ -169,6 +210,22 @@ labels:
       return;
     }
     const rows = (list || []).map((t) => {
+      if (isOfficial) {
+        const search = `${t.Title} ${t.Slug} ${t.Category} ${t.Description}`.toLowerCase();
+        const desc = String(t.Description || '').slice(0, 120) + (String(t.Description || '').length > 120 ? '…' : '');
+        return `<tr data-search="${bag.esc(search)}">
+          <td>
+            <strong><a href="#templates/official/${bag.esc(t.Slug)}">${bag.esc(t.Title || t.Slug)}</a></strong>
+            <div class="muted mono" style="font-size:12px">${bag.esc(t.Slug)}${t.Version ? ` · ${bag.esc(t.Version)}` : ''}</div>
+          </td>
+          <td>${bag.esc(t.Category || '—')}</td>
+          <td class="muted" style="max-width:320px">${bag.esc(desc)}</td>
+          <td class="actions"><div class="quick-actions">
+            ${bag.iconBtn({ deployOfficialTpl: t.Slug, title: 'Déployer (dernière version Git)', icon: 'start', success: true })}
+            ${bag.iconBtn({ title: 'Copier dans mes templates', icon: 'copy', info: true, duplicateOfficialTpl: t.Slug })}
+          </div></td>
+        </tr>`;
+      }
       const search = `${t.Title} ${t.Slug} ${t.OwnerUsername} ${t.Description}`.toLowerCase();
       const desc = String(t.Description || '').slice(0, 120) + (String(t.Description || '').length > 120 ? '…' : '');
       return `<tr data-search="${bag.esc(search)}">
@@ -189,39 +246,104 @@ labels:
       </tr>`;
     }).join('');
 
-    const filterBtns = [
-      ['', 'Tous'],
-      ['mine', 'Les miens'],
-      ['public', 'Publics'],
-      ['shared', 'Partagés'],
+    const localFilters = [
+      ['mine', 'Créés par moi'],
+      ['shared', 'Partagés avec moi'],
+      ['public', 'Visibles sur l’infra'],
     ].map(([v, label]) =>
       `<button type="button" class="btn btn-sm${filter === v ? ' btn-primary' : ''}" data-tpl-filter="${bag.esc(v)}">${label}</button>`
     ).join(' ');
 
+    const emptyLocal = `<tr><td colspan="5" class="empty">
+      <div class="tpl-empty">
+        <strong>Aucun template de votre côté</strong>
+        <p>Créez un Compose réutilisable, ou partez d’un modèle du catalogue communautaire (bouton « Copier dans mes templates »).</p>
+        <div class="tpl-empty-actions">
+          <a class="btn btn-info" href="#templates/new">Créer mon template</a>
+          <button type="button" class="btn" data-tpl-mode="community">Voir le catalogue</button>
+        </div>
+      </div>
+    </td></tr>`;
+
+    const emptyCommunity = `<tr><td colspan="4" class="empty">
+      <div class="tpl-empty">
+        <strong>${officialMeta?.SyncStarted || officialMeta?.NeedsSync ? 'Synchronisation en cours…' : 'Catalogue vide'}</strong>
+        <p>${officialMeta?.SyncStarted || officialMeta?.NeedsSync
+          ? 'Téléchargement du catalogue Git en arrière-plan. La liste apparaîtra automatiquement dans quelques secondes.'
+          : 'Aucun template en cache. Réessayez ou créez le vôtre.'}</p>
+        <div class="tpl-empty-actions">
+          <button type="button" class="btn" data-tpl-mode="mine">Retour à mes templates</button>
+        </div>
+      </div>
+    </td></tr>`;
+
     bag.root.innerHTML = bag.shell('Templates', `
       ${bag.pageHeader('Templates')}
-      <p class="muted" style="margin:0 0 12px">Catalogue de stacks Compose prêts à déployer — variables <code>[[…]]</code>, attribution obligatoire.</p>
+
+      <div class="tpl-mode-switch" role="tablist" aria-label="Source des templates">
+        <button type="button" role="tab" class="tpl-mode${mode === 'mine' ? ' is-active' : ''}" data-tpl-mode="mine" aria-selected="${mode === 'mine' ? 'true' : 'false'}">
+          <span class="tpl-mode-title">Mes templates</span>
+          <span class="tpl-mode-sub">Créer, éditer et partager vos propres Compose</span>
+        </button>
+        <button type="button" role="tab" class="tpl-mode${mode === 'community' ? ' is-active' : ''}" data-tpl-mode="community" aria-selected="${mode === 'community' ? 'true' : 'false'}">
+          <span class="tpl-mode-title">Catalogue communautaire</span>
+          <span class="tpl-mode-sub">WordPress, bases, etc. — dernière version Git à chaque ouverture</span>
+        </button>
+      </div>
+
+      ${isOfficial ? `
+        <p class="tpl-mode-hint muted">
+          Miroir local du
+          <a href="https://github.com/${bag.esc(officialMeta?.Repo || 'mike37510/wharfmaster-templates')}" target="_blank" rel="noopener noreferrer">catalogue Git communautaire</a>
+          (sync auto ~toutes les 24&nbsp;h, sans bloquer la page).
+          ${officialMeta?.SyncedAt ? `Dernière sync : <span class="mono">${bag.esc(bag.fmtTs?.(officialMeta.SyncedAt) || String(officialMeta.SyncedAt))}</span>.` : 'Première synchronisation en arrière-plan…'}
+          Utilisez <strong>Copier dans mes templates</strong> pour personnaliser.
+        </p>
+      ` : `
+        <p class="tpl-mode-hint muted">
+          Espace personnel : écrivez vos stacks Compose avec des variables <code>[[…]]</code>, puis déployez-les sur vos nœuds.
+          Besoin d’un point de départ ? Passez sur <button type="button" class="linkish" data-tpl-mode="community">le catalogue communautaire</button>.
+        </p>
+      `}
+
       <div class="toolbar">
-        <input class="search" id="filter" type="search" placeholder="Rechercher…" value="${bag.esc(bag.state.filters.templates || '')}">
-        <a class="btn btn-info btn-create" href="#templates/new" title="Créer un template">
-          <span class="btn-ico">${bag.ico('plus')}</span><span>Nouveau template</span>
-        </a>
+        <input class="search" id="filter" type="search" placeholder="${isOfficial ? 'Rechercher dans le catalogue…' : 'Rechercher mes templates…'}" value="${bag.esc(bag.state.filters.templates || '')}">
+        ${isOfficial ? '' : `<a class="btn btn-info btn-create" href="#templates/new" title="Créer un template">
+          <span class="btn-ico">${bag.ico('plus')}</span><span>Créer un template</span>
+        </a>`}
         <div class="spacer"></div>
-        <div class="btn-group" style="display:flex;gap:6px;flex-wrap:wrap">${filterBtns}</div>
+        ${isOfficial ? '' : `<div class="btn-group" style="display:flex;gap:6px;flex-wrap:wrap">${localFilters}</div>`}
         <span class="muted mono" id="filter-count">${(list || []).length}</span>
       </div>
       <div class="table-wrap"><table class="data">
-        <thead><tr><th>Titre</th><th>Visibilité</th><th>Auteur</th><th>Description</th><th></th></tr></thead>
-        <tbody>${rows || `<tr><td colspan="5" class="empty">Aucun template</td></tr>`}</tbody>
+        <thead><tr>
+          <th>Titre</th>
+          ${isOfficial ? '<th>Catégorie</th><th>Description</th>' : '<th>Visibilité</th><th>Auteur</th><th>Description</th>'}
+          <th></th>
+        </tr></thead>
+        <tbody>${rows || (isOfficial ? emptyCommunity : emptyLocal)}</tbody>
       </table></div>`);
 
     bag.bindPagedSearch('templates');
     bag.bindTemplateDuplicateButtons();
+    bag.bindOfficialTemplateButtons();
     bag.bindShareButtons();
     bag.bindTemplateDeployButtons();
+    const setMode = (next) => {
+      bag.state.templateMode = next === 'community' ? 'community' : 'mine';
+      bag.state.templateFilter = next === 'community' ? 'official' : 'mine';
+      bag.state.filters.templates = '';
+      bag.state.route = next === 'community' ? 'templates/official' : 'templates';
+      history.replaceState(null, '', next === 'community' ? '#templates/official' : '#templates');
+      bag.viewTemplates();
+    };
+    bag.root.querySelectorAll('[data-tpl-mode]').forEach((btn) => {
+      btn.onclick = () => setMode(btn.dataset.tplMode || 'mine');
+    });
     bag.root.querySelectorAll('[data-tpl-filter]').forEach((btn) => {
       btn.onclick = () => {
-        bag.state.templateFilter = btn.dataset.tplFilter || '';
+        bag.state.templateMode = 'mine';
+        bag.state.templateFilter = btn.dataset.tplFilter || 'mine';
         bag.viewTemplates();
       };
     });
@@ -354,6 +476,25 @@ labels:
     });
   };
 
+  bag.bindOfficialTemplateButtons = function bindOfficialTemplateButtons() {
+    bag.root.querySelectorAll('[data-deploy-official-tpl]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const slug = btn.dataset.deployOfficialTpl;
+        if (slug) bag.openDeployOfficialTemplate(slug);
+      });
+    });
+    bag.root.querySelectorAll('[data-duplicate-official-tpl]').forEach((btn) => {
+      bag.onBusyClick(btn, async (el) => {
+        const created = await bag.Api.duplicateOfficialTemplate(el.dataset.duplicateOfficialTpl);
+        bag.state.templateReturnToListOnSave = String(created.Id || '');
+        bag.state.templateFilter = '';
+        location.hash = `#templates/${created.Id}/edit`;
+      }, { minMs: 300, disableSiblings: false });
+    });
+  };
+
   bag.bindTemplateDeployButtons = function bindTemplateDeployButtons() {
     bag.root.querySelectorAll('[data-deploy-tpl]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
@@ -363,6 +504,176 @@ labels:
         if (id) bag.openDeployTemplate(id);
       });
     });
+  };
+
+  /** Fiche officielle : fetch live de la dernière version Git (compose inclus). */
+  bag.viewOfficialTemplateDetail = async function viewOfficialTemplateDetail(slug) {
+    bag.root.innerHTML = bag.shell('Template officiel', `
+      ${bag.pageHeader('Template officiel')}
+      <div class="panel muted">Récupération de la dernière version depuis Git…</div>`);
+    let t;
+    try {
+      t = await bag.Api.officialTemplate(slug);
+    } catch (err) {
+      bag.root.innerHTML = bag.shell('Template officiel', `
+        ${bag.pageHeader('Template officiel')}
+        <div class="error-box">${bag.esc(err.message || String(err))}</div>
+        <a class="btn" href="#templates/official">Retour aux officiels</a>`);
+      return;
+    }
+    const vars = (t.Variables || []).map((v) =>
+      `<tr>
+        <td class="mono">${bag.esc(v.Key)}</td>
+        <td>${bag.esc(v.Label || v.Key)}</td>
+        <td>${bag.esc(v.Type || 'string')}${v.Required ? ' · requis' : ''}</td>
+        <td class="mono muted">${bag.esc(v.Default || '')}</td>
+      </tr>`
+    ).join('');
+
+    bag.root.innerHTML = bag.shell(`Officiel · ${t.Title}`, `
+      ${bag.pageHeader(t.Title, false)}
+      <div class="toolbar">
+        ${bag.iconBtn({ tag: 'a', href: '#templates/official', title: 'Retour', icon: 'back' })}
+        <div class="quick-actions">
+          ${bag.iconBtn({ deployOfficialTpl: t.Slug, title: 'Déployer', icon: 'start', success: true })}
+          ${bag.iconBtn({ title: 'Dupliquer chez moi', icon: 'copy', info: true, duplicateOfficialTpl: t.Slug })}
+        </div>
+      </div>
+      <div class="panel" style="margin-bottom:1rem">
+        <dl class="kv">
+          <dt>Slug</dt><dd class="mono">${bag.esc(t.Slug)}</dd>
+          <dt>Source</dt><dd>${bag.templateVisibilityBadge(t)} · Git <code>${bag.esc(t.Repo || '')}@${bag.esc(t.Branch || 'main')}</code></dd>
+          <dt>Version</dt><dd class="mono">${bag.esc(t.Version || '—')}</dd>
+          <dt>Catégorie</dt><dd>${bag.esc(t.Category || '—')}</dd>
+          <dt>Auteur</dt><dd>@${bag.esc(t.Author || t.OwnerUsername || 'WharfMaster')}</dd>
+        </dl>
+      </div>
+      <div class="section-title">Documentation</div>
+      <div class="panel" style="margin-bottom:1rem;white-space:pre-wrap">${bag.esc(t.Description || '')}</div>
+      <div class="section-title">Variables</div>
+      <div class="table-wrap" style="margin-bottom:1rem">
+        <table class="data">
+          <thead><tr><th>Clé</th><th>Libellé</th><th>Type</th><th>Défaut</th></tr></thead>
+          <tbody>${vars || `<tr><td colspan="4" class="muted">Aucune variable utilisateur (built-ins seuls)</td></tr>`}</tbody>
+        </table>
+      </div>
+      <div class="section-title">Compose (dernière version Git)</div>
+      <pre class="compose-preview cm-s-wharf" id="tpl-compose-preview"></pre>
+    `);
+
+    const preview = document.getElementById('tpl-compose-preview');
+    if (preview) {
+      if (typeof CodeMirror !== 'undefined' && CodeMirror.runMode) {
+        CodeMirror.runMode(t.ComposeYaml || '', 'yaml', preview);
+      } else {
+        preview.textContent = t.ComposeYaml || '';
+      }
+    }
+    bag.bindOfficialTemplateButtons();
+    bag.bindPageHelp?.();
+  };
+
+  bag.openDeployOfficialTemplate = async function openDeployOfficialTemplate(slug) {
+    let t;
+    try {
+      t = await bag.Api.officialTemplate(slug);
+    } catch (err) {
+      alert(err.message || String(err));
+      return;
+    }
+    if (bag.Api.isAllEndpoints?.() || !bag.Api.getEndpointId?.()) {
+      alert('Choisissez un nœud pour déployer');
+      return;
+    }
+    bag.closeAppModal?.();
+    if (location.hash === `#templates/official/${slug}/deploy`) {
+      history.replaceState(null, '', `#templates/official/${slug}`);
+      bag.state.route = `templates/official/${slug}`;
+    }
+    const host = bag.modalHost();
+    const fields = (t.Variables || []).map((v) => {
+      const inputType = v.Type === 'password' ? 'password' : (v.Type === 'number' ? 'number' : 'text');
+      const isArea = v.Type === 'text';
+      const req = v.Required ? ' <span class="req">*</span>' : '';
+      const isPort = /PORT/i.test(v.Key || '') || /port/i.test(v.Label || '');
+      const defVal = isPort
+        ? '0'
+        : ((v.Default !== undefined && v.Default !== null && v.Default !== '') ? v.Default : '');
+      const field = isArea
+        ? `<textarea id="dv-${bag.esc(v.Key)}" rows="2">${bag.esc(defVal)}</textarea>`
+        : `<input id="dv-${bag.esc(v.Key)}" type="${inputType}" value="${bag.esc(defVal)}" autocomplete="off"${isPort ? ' min="0"' : ''}>`;
+      const portHint = isPort
+        ? '<p class="field-hint muted"><code>0</code> = Docker choisit un port libre, puis le fige dans la stack déployée.</p>'
+        : '';
+      return `<div class="form-group">
+        <label class="field-label">${bag.esc(v.Label || v.Key)}${req}</label>
+        ${field}
+        ${v.Help ? `<p class="field-hint muted">${bag.esc(v.Help)}</p>` : portHint}
+      </div>`;
+    }).join('');
+
+    host.innerHTML = `
+      <div class="modal-backdrop">
+        <div class="modal modal-form" role="dialog" aria-modal="true">
+          <div class="modal-head">
+            <div>
+              <h3>Déployer « ${bag.esc(t.Title)} »</h3>
+              <div class="modal-sub">Officiel · ${bag.esc(t.Version || '?')} · nœud ${bag.esc(bag.endpointLabel?.(bag.Api.getEndpointId()) || bag.Api.getEndpointId())}</div>
+            </div>
+            <button type="button" class="icon-btn" data-close-modal title="Fermer">✕</button>
+          </div>
+          <div id="deploy-err"></div>
+          <p class="muted" style="margin:0 0 12px;font-size:13px">${bag.esc(String(t.Description || '').slice(0, 200))}</p>
+          <div class="form-group">
+            <label class="field-label">Nom de la stack</label>
+            <input id="dv-stack-name" class="mono" placeholder="auto : ${bag.esc(t.Slug)}-N" autocomplete="off">
+            <p class="field-hint muted">Laisser vide pour ${bag.esc(t.Slug)}-[[inc]]</p>
+          </div>
+          ${fields || '<p class="muted">Aucune variable à saisir.</p>'}
+          <div class="form-group">
+            <label class="field-inline" style="gap:8px;cursor:pointer">
+              <input type="checkbox" id="dv-pull">
+              <span>Pull des images au déploiement</span>
+            </label>
+          </div>
+          <div class="actions-bar">
+            <button type="button" class="btn btn-primary" id="dv-go">Déployer</button>
+            <button type="button" class="btn" data-close-modal>Annuler</button>
+          </div>
+        </div>
+      </div>`;
+    bag.bindAppModalChrome();
+
+    bag.onBusyClick(document.getElementById('dv-go'), async () => {
+      const errBox = document.getElementById('deploy-err');
+      errBox.innerHTML = '';
+      const Values = {};
+      for (const v of (t.Variables || [])) {
+        const el = document.getElementById(`dv-${v.Key}`);
+        const val = el?.value ?? '';
+        if (v.Required && !String(val).trim()) {
+          errBox.innerHTML = `<div class="error-box">Champ requis : ${bag.esc(v.Label || v.Key)}</div>`;
+          return;
+        }
+        Values[v.Key] = val;
+      }
+      const Name = document.getElementById('dv-stack-name')?.value?.trim() || '';
+      const PullImages = !!document.getElementById('dv-pull')?.checked;
+      try {
+        // Re-fetch latest at deploy time is done server-side
+        const res = await bag.Api.deployOfficialTemplate(t.Slug, {
+          Name: Name || undefined,
+          EndpointId: bag.Api.getEndpointId(),
+          Values,
+          PullImages,
+        });
+        bag.closeAppModal();
+        const sid = res?.Stack?.Id;
+        location.hash = sid ? `#stacks/${sid}` : '#stacks';
+      } catch (err) {
+        errBox.innerHTML = `<div class="error-box">${bag.esc(err.message)}</div>`;
+      }
+    }, { minMs: 400, disableSiblings: false });
   };
 
   bag.showTemplateEditor = async function showTemplateEditor(idOrExisting) {

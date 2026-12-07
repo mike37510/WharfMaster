@@ -2108,6 +2108,43 @@ final class Repositories
     }
 
     /** Atomically increment and return the new counter value. */
+    public function nextCatalogCounter(string $slug, string $namespace = ''): int
+    {
+        $slug = strtolower(preg_replace('/[^a-zA-Z0-9_-]/', '', $slug) ?? '');
+        $namespace = preg_replace('/[^a-zA-Z0-9_-]/', '', $namespace) ?? '';
+        if ($slug === '') {
+            $slug = 'catalog';
+        }
+        $this->pdo->beginTransaction();
+        try {
+            $stmt = $this->pdo->prepare(
+                'SELECT value FROM catalog_counters WHERE slug = ? AND namespace = ?'
+            );
+            $stmt->execute([$slug, $namespace]);
+            $current = $stmt->fetchColumn();
+            if ($current === false) {
+                $next = 1;
+                $ins = $this->pdo->prepare(
+                    'INSERT INTO catalog_counters (slug, namespace, value) VALUES (?, ?, ?)'
+                );
+                $ins->execute([$slug, $namespace, $next]);
+            } else {
+                $next = (int) $current + 1;
+                $upd = $this->pdo->prepare(
+                    'UPDATE catalog_counters SET value = ? WHERE slug = ? AND namespace = ?'
+                );
+                $upd->execute([$next, $slug, $namespace]);
+            }
+            $this->pdo->commit();
+            return $next;
+        } catch (\Throwable $e) {
+            if ($this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $e;
+        }
+    }
+
     public function nextTemplateCounter(int $templateId, string $namespace = ''): int
     {
         $namespace = preg_replace('/[^a-zA-Z0-9_-]/', '', $namespace) ?? '';
